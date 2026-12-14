@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QString>
+#include <QUrl>
 #include <QVector>
 #include <compare>
 #include <deque>
@@ -86,6 +87,7 @@ struct Target {
         QString path, fragment;
 };
 bool isMarkdown(const QString &path);
+bool isWebImage(const QUrl &url);
 Target resolve(const QString &document, const QString &href);
 QString slug(const QString &title);
 }
@@ -93,5 +95,7 @@ QString slug(const QString &title);
 struct MarkdownDocument {
         QString path;
         DocumentModel model;
+        bool offline = false;
+        QString imageSource(const QString &href) const;
         bool load(const QString &filePath, QString &error);
 };

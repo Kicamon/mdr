@@ -35,6 +35,13 @@ target_link_libraries(reader PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg Qt6
     PRIVATE PkgConfig::CMARK ${CMARK_EXTENSIONS} PkgConfig::TS PkgConfig::TS_C)
 target_compile_options(reader PRIVATE -Wall -Wextra -Wpedantic)
 
+# Qt's standard image plugins do not always include an AVIF decoder.
+pkg_check_modules(AVIF QUIET IMPORTED_TARGET libavif>=1.0)
+if(AVIF_FOUND)
+    target_link_libraries(reader PRIVATE PkgConfig::AVIF)
+    target_compile_definitions(reader PRIVATE HAVE_LIBAVIF)
+endif()
+
 # Only link native grammars found at build time. Never load plugins from a document.
 foreach(lang IN ITEMS cpp lua python javascript typescript json rust go bash)
     pkg_check_modules(TS_${lang} QUIET IMPORTED_TARGET tree-sitter-${lang})
@@ -54,6 +61,9 @@ if(BUILD_TESTING)
     add_executable(reader-tests tests/ReaderTests.cpp)
     add_dependencies(reader-tests mdr)
     target_link_libraries(reader-tests PRIVATE reader Qt6::Test)
+    if(AVIF_FOUND)
+        target_compile_definitions(reader-tests PRIVATE HAVE_LIBAVIF)
+    endif()
     add_test(NAME reader-tests COMMAND reader-tests -platform offscreen)
     add_executable(reader-bench tests/Benchmark.cpp)
     target_link_libraries(reader-bench PRIVATE reader)

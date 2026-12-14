@@ -4,6 +4,7 @@
 #include "MarkdownView.h"
 #include "math/MathRenderer.h"
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -17,8 +18,51 @@
 #include <QPainter>
 #include <QScrollBar>
 #include <QSvgRenderer>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
+
+// Exercise the real HTTP client without depending on public hosts. A missing
+// response leaves the request open so cancellation can be tested deterministically.
+class ImageServer : public QTcpServer {
+    public:
+        QHash<QByteArray, QByteArray> responses;
+        QList<QByteArray> requests;
+
+        ImageServer() {
+                connect(this, &QTcpServer::newConnection, this, [this] {
+                        while (auto *socket = nextPendingConnection()) {
+                                connect(socket, &QTcpSocket::disconnected, socket,
+                                        &QObject::deleteLater);
+                                connect(socket, &QTcpSocket::readyRead, socket,
+                                        [this, socket, request = QByteArray{}]() mutable {
+                                                request += socket->readAll();
+                                                if (!request.contains("\r\n\r\n")) {
+                                                        return;
+                                                }
+                                                requests.append(request);
+                                                const auto response =
+                                                    responses.value(request.split(' ').value(1));
+                                                if (!response.isEmpty()) {
+                                                        socket->write(response);
+                                                        socket->disconnectFromHost();
+                                                }
+                                        });
+                        }
+                });
+        }
+
+        static QByteArray redirect(const QByteArray &location) {
+                return "HTTP/1.1 302 Found\r\nConnection: close\r\nSet-Cookie: test=value\r\n"
+                       "Content-Length: 0\r\nLocation: " +
+                       location + "\r\n\r\n";
+        }
+
+        QString url(const QString &path) const {
+                return QString("http://127.0.0.1:%1").arg(serverPort()) + path;
+        }
+};
 
 class ReaderTests : public QObject {
         Q_OBJECT
@@ -278,6 +322,174 @@ $\frac{1}{2}$
                 images.request(svg);
                 QTRY_COMPARE(ready.count(), 4);
                 QVERIFY(images.size(path).isEmpty());
+        }
+
+        void imageSources() {
+                MarkdownDocument doc;
+                doc.path = "/tmp/articles/test.md";
+                const QString url = "https://example.org/photo.png@1052w_!x.avif?sig=a%2Fb+c&v=1";
+                QCOMPARE(doc.imageSource(url + "#test"), url);
+                const QString escaped = "http://example.org/a%20b.jpg";
+                QCOMPARE(doc.imageSource(escaped), escaped);
+                QCOMPARE(doc.imageSource("../local%20file.png"), "/tmp/local file.png");
+                QVERIFY(LinkHandler::resolve(doc.path, url).path.isEmpty());
+                for (const auto *bad :
+                     { "https:///foo.png", "http://user:pass@example.org/a", "ftp://example.org/x",
+                       "//example.org/a", "data:image/png,x", "file://example.org/a",
+                       "javascript:x" }) {
+                        QVERIFY2(doc.imageSource(bad).isEmpty(), bad);
+                }
+                doc.offline = true;
+                QVERIFY(doc.imageSource(url).isEmpty());
+                QCOMPARE(doc.imageSource("file:///tmp/local.png"), "/tmp/local.png");
+        }
+
+        void remoteImageRendering() {
+                ImageServer server;
+                QVERIFY(server.listen(QHostAddress::LocalHost));
+                QImage pixels(97, 48, QImage::Format_RGB32);
+                pixels.fill(Qt::green);
+                QBuffer png;
+                QVERIFY(png.open(QIODevice::WriteOnly));
+                QVERIFY(pixels.save(&png, "PNG"));
+                server.responses["/start?key=a%2Fb+c&v=1"] = ImageServer::redirect("/content");
+                server.responses["/content"] = "HTTP/1.1 200 OK\r\nConnection: "
+                                               "close\r\nContent-Type: application/octet-stream\r\n"
+                                               "Transfer-Encoding: chunked\r\n\r\n" +
+                                               QByteArray::number(png.data().size(), 16) + "\r\n" +
+                                               png.data() + "\r\n0\r\n\r\n";
+
+                const auto url = server.url("/start?key=a%2Fb+c&v=1");
+                MarkdownDocument doc;
+                doc.path = "/tmp/test.md";
+                doc.model =
+                    MarkdownParser::parse("![a](" + url.toUtf8() + "#x)\n\n![b](" + url.toUtf8() +
+                                          ")\n\n[ordinary](" + server.url("/link").toUtf8() +
+                                          ")\n\n" + QByteArray("more text\n\n").repeated(20) +
+                                          "![below](" + server.url("/below").toUtf8() + ")");
+                LayoutEngine engine;
+                engine.setViewportWidth(600, 0);
+                engine.setDocument(&doc);
+                auto &images = engine.images;
+                connect(&images, &ImageManager::ready, &images,
+                        [&engine](const QString &path) { engine.invalidateImage(path); });
+                QSignalSpy ready(&images, &ImageManager::ready);
+                QCOMPARE(engine.layout(0).imagePath, url);
+                QCOMPARE(engine.layout(1).imagePath, url);
+                const int before = engine.y(2);
+                QVERIFY(server.requests.isEmpty());
+                QImage canvas(600, 420, QImage::Format_RGB32);
+                auto paint = [&] {
+                        QPainter painter(&canvas);
+                        RenderEngine::paint(painter, canvas.rect(), engine, {});
+                };
+                paint();
+                paint();
+                QTRY_COMPARE(ready.count(), 1);
+                QCOMPARE(server.requests.size(), 2);
+                QVERIFY(server.requests.first().startsWith("GET /start?key=a%2Fb+c&v=1 "));
+                QVERIFY(server.requests.last().startsWith("GET /content "));
+                QVERIFY(!server.requests.last().toLower().contains("\r\ncookie:"));
+                QVERIFY(!server.requests.first().toLower().contains("referer:"));
+                QCOMPARE(images.size(url), pixels.size());
+                paint();
+                QCOMPARE(canvas.pixelColor(300, Design::Top + 12), QColor(Qt::green));
+                QCOMPARE(engine.y(2) - before, 2 * (48 - Design::ImagePlaceholder));
+                QCOMPARE(images.request(url).size(), pixels.size());
+                doc.offline = true;
+                engine.setDocument(&doc);
+                QVERIFY(engine.layout(0).imagePath.isEmpty());
+                paint();
+                QCOMPARE(server.requests.size(), 2);
+        }
+
+#ifdef HAVE_LIBAVIF
+        void remoteAvif() {
+                // A 4x3 red AVIF. The endpoint's suffix intentionally says PNG.
+                const auto avif = QByteArray::fromBase64(
+                    "AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAANZtZXRhAAAAAAAAACFoZGxy"
+                    "AAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAAA"
+                    "+gABAAAAAAAAACkAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABhdjAxAAAA"
+                    "AA5waXRtAAAAAAABAAAAVmlwcnAAAAA4aXBjbwAAAAxhdjFDgQAMAAAAABRpc3Bl"
+                    "AAAAAAAAAAQAAAADAAAAEHBpeGkAAAAAAwgICAAAABZpcG1hAAAAAAAAAAEAAQOB"
+                    "AgMAAAAxbWRhdBIACggYBHmiAhoNCDIbE4eXlmUBhhh+EAAAAEhYfTf7xwywOMzV"
+                    "M0zI");
+                ImageServer server;
+                QVERIFY(server.listen(QHostAddress::LocalHost));
+                server.responses["/banner.png"] = "HTTP/1.1 200 OK\r\nContent-Type: "
+                                                  "image/avif\r\nConnection: close\r\n\r\n" +
+                                                  avif;
+                const auto url = server.url("/banner.png");
+                ImageManager images;
+                QSignalSpy ready(&images, &ImageManager::ready);
+                images.request(url);
+                QTRY_COMPARE(ready.count(), 1);
+                QCOMPARE(server.requests.size(), 1);
+                QVERIFY(server.requests.first().contains("image/avif"));
+                const auto image = images.request(url);
+                QCOMPARE(image.size(), QSize(4, 3));
+                const auto color = image.pixelColor(1, 1);
+                QVERIFY(color.red() > 180 && color.blue() < 80);
+        }
+#endif
+
+        void remoteImageFailures() {
+                ImageServer server;
+                QVERIFY(server.listen(QHostAddress::LocalHost));
+                const QByteArray svg = "<svg xmlns='http://www.w3.org/2000/svg' width='31' "
+                                       "height='20'><rect width='10' height='10'/></svg>";
+                const QByteArray ok = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: "
+                                      "image/svg+xml\r\n\r\n";
+                server.responses["/icon"] = ok + svg;
+                server.responses["/broken"] = ok + "<html>not an image</html>";
+                server.responses["/external"] = ok + "<svg width='20' height='10'><image "
+                                                     "href='file:///tmp/a.png'/></svg>";
+                server.responses["/failed"] =
+                    "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n" + svg;
+                server.responses["/file"] = ImageServer::redirect("file:///tmp/a.png");
+                server.responses["/large"] = "HTTP/1.1 200 OK\r\nConnection: "
+                                             "close\r\nContent-Length: 33554433\r\n\r\n";
+                server.responses["/loop"] = ImageServer::redirect("/loop");
+                ImageManager images;
+                QSignalSpy ready(&images, &ImageManager::ready);
+                for (const auto &path : server.responses.keys()) {
+                        images.request(server.url(path));
+                }
+                QTRY_COMPARE(ready.count(), server.responses.size());
+                QCOMPARE(images.request(server.url("/icon")).size(), QSize(31, 20));
+                for (const auto *path :
+                     { "/broken", "/external", "/failed", "/file", "/large", "/loop" }) {
+                        QVERIFY2(images.failed(server.url(path)), path);
+                }
+                QCOMPARE(server.requests.size(), server.responses.size() + 5);
+        }
+
+        void remoteImageReset() {
+                ImageServer server;
+                QVERIFY(server.listen(QHostAddress::LocalHost));
+                ImageManager images;
+                QSignalSpy ready(&images, &ImageManager::ready);
+                for (int i = 0; i < 6; ++i) {
+                        images.request(server.url("/wait/" + QString::number(i)));
+                }
+                QTRY_COMPARE(server.requests.size(), 3);
+                QTemporaryDir dir;
+                const auto path = dir.filePath("local.png");
+                QImage local(12, 9, QImage::Format_RGB32);
+                local.fill(Qt::blue);
+                QVERIFY(local.save(path));
+                images.request(path);
+                QTRY_COMPARE(ready.count(), 1);
+                QCOMPARE(images.size(path), local.size());
+                images.reset();
+                server.responses["/wait/0"] = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+                                              "<svg xmlns='http://www.w3.org/2000/svg' width='22' "
+                                              "height='21'/>";
+                images.request(server.url("/wait/0"));
+                QTRY_COMPARE(ready.count(), 2);
+                QCOMPARE(images.size(server.url("/wait/0")), QSize(22, 21));
+                QCOMPARE(server.requests.size(), 4);
+                QVERIFY(images.size(server.url("/wait/1")).isEmpty());
         }
 
         void heightIndex() {

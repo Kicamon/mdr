@@ -92,8 +92,9 @@ QString droppedFile(const QMimeData *mime) {
 }
 } // namespace
 
-MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent) {
+MainWindow::MainWindow(QWidget *parent, bool offline)
+    : QMainWindow(parent)
+    , offline(offline) {
         setWindowTitle("markread");
         setAcceptDrops(true);
         loader.setMaxThreadCount(1);
@@ -305,6 +306,7 @@ void MainWindow::loadFile(const QString &path, const QString &fragment, std::opt
                             updateOutline();
                             // The status line and outline can change the available viewport.
                             centralWidget()->layout()->activate();
+                            doc->offline = offline;
                             view->setDocument(doc, reload && !line);
                             if (reload && !query->text().isEmpty()) {
                                     view->find(query->text(), false);

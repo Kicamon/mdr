@@ -31,6 +31,21 @@ LinkHandler::Target LinkHandler::resolve(const QString &document, const QString 
                  url.fragment(QUrl::FullyDecoded) };
 }
 
+bool LinkHandler::isWebImage(const QUrl &url) {
+        return url.isValid() && (url.scheme() == "http" || url.scheme() == "https") &&
+               !url.host().isEmpty() && !url.authority().contains('@');
+}
+
+QString MarkdownDocument::imageSource(const QString &href) const {
+        const QUrl url(href);
+        if (LinkHandler::isWebImage(url)) {
+                // Preserve signed query strings. Fragments are not sent to HTTP servers.
+                return offline ? QString{} :
+                                 url.toString(QUrl::FullyEncoded | QUrl::RemoveFragment);
+        }
+        return LinkHandler::resolve(path, href).path;
+}
+
 QString LinkHandler::slug(const QString &title) {
         QString result;
         for (QChar c : title.simplified().toLower()) {

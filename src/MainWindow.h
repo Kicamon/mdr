@@ -13,7 +13,7 @@ class OutlineModel;
 class MainWindow : public QMainWindow {
         Q_OBJECT
     public:
-        explicit MainWindow(QWidget *parent = nullptr);
+        explicit MainWindow(QWidget *parent = nullptr, bool offline = false);
         void openFile(const QString &path, const QString &fragment = {},
                       std::optional<int> line = {});
         void chooseFile();
@@ -46,6 +46,7 @@ class MainWindow : public QMainWindow {
         StatusLine *status;
         QListView *outline;
         OutlineModel *headings;
+        const bool offline;
         bool wantOutline = false;
         bool loading = false;
         int generation = 0;

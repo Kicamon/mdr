@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
         parser.addHelpOption();
         parser.addPositionalArgument("file", "本地 Markdown 文件", "[file]");
         parser.addOption({ "line", "定位到源文件行号，从 1 开始", "number" });
+        parser.addOption({ "offline", "仅加载本地图片，不请求网络资源" });
         parser.addOption({ "listen", "为当前窗口启用本地控制接口", "name" });
         parser.addOption({ "remote", "向已运行的实例发送命令", "name" });
         parser.addOption({ "reload", "重新读取当前文件，可与 --line 同用" });
@@ -56,7 +57,7 @@ int main(int argc, char **argv) {
                 }
         }
         if (parser.isSet("remote")) {
-                if (!files.isEmpty() || parser.isSet("listen") ||
+                if (!files.isEmpty() || parser.isSet("listen") || parser.isSet("offline") ||
                     (!line && !parser.isSet("reload"))) {
                         return usageError("--remote 只能与 --line 或 --reload 配合使用");
                 }
@@ -70,7 +71,7 @@ int main(int argc, char **argv) {
         }
 
         Design::apply(*qApp);
-        MainWindow window;
+        MainWindow window(nullptr, parser.isSet("offline"));
         std::optional<Ipc::Server> server;
         if (parser.isSet("listen")) {
                 QString error;

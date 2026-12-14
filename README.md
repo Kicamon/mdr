@@ -1,24 +1,33 @@
 # markread
 
-markread 是面向 Linux X11 的只读 Markdown 阅读器，可执行文件名为 `mdr`。它用 Qt 6 Widgets 原生绘制文档，固定使用 Gruvbox 深色配色，不依赖浏览器内核，也不请求网络资源。
+English | [简体中文](README-ZH.md)
 
-可以直接打开本地文件，也可以让编辑器通过[本地控制接口](#行号定位与刷新)同步光标行号、保存后刷新预览。阅读器只读取磁盘上的内容，不会写回文件。
+markread is a read-only Markdown viewer for Linux on X11. The executable is `mdr`. It renders documents natively with Qt 6 Widgets, uses a fixed Gruvbox dark theme, and requires no browser engine. It displays local and remote images. Use `--offline` to disable network requests.
 
-## 构建与运行
+Open a local file directly, or use the [local control interface](#source-lines-and-reloading) to follow your editor’s cursor and refresh the preview on save. markread reads the file from disk and never writes to it.
 
-需要支持 C++20 的编译器、CMake 3.20+、pkg-config，以及以下开发库：
+## Demo
 
-- Qt 6.4+：Core、Gui、Widgets、Svg、Network。图形界面默认使用 XCB 平台插件；Qt Network 用于本地 Unix 域套接字。
-- cmark-gfm 及其 extensions 库、Tree-sitter 和 C 语法库（`tree-sitter-c`）。
-- 默认启用测试和基准程序，需要 Qt Test。只构建阅读器时，在 CMake 配置命令末尾加 `-DBUILD_TESTING=OFF`。
+![markread displaying a Markdown table and shell commands in the Gruvbox dark theme](https://i1.hdslb.com/bfs/new_dyn/01d86f8821b2375dfb02758302838b21389928486.png@1052w_!web-dynamic.avif)
 
-在 Arch Linux 上安装依赖（以下构建命令使用 Ninja）：
+## Build and run
+
+You need a C++20 compiler, CMake 3.20 or later, pkg-config, and the following development libraries:
+
+- Qt 6.4 or later: Core, Gui, Widgets, Svg, and Network. The GUI uses the XCB platform plugin by default. Qt Network handles image downloads and local Unix domain sockets.
+- cmark-gfm and its extensions library, Tree-sitter, and the C grammar (`tree-sitter-c`).
+- Optional: Qt Image Formats adds support for WebP and other formats. If CMake finds libavif 1.0 or later, markread can decode AVIF without a Qt AVIF plugin. The demo image may be served as either WebP or AVIF, so both packages are recommended.
+- Qt Test for the tests and benchmark, which are enabled by default. To build only the viewer, append `-DBUILD_TESTING=OFF` to the CMake configuration command.
+
+On Arch Linux, install the dependencies with the following commands. The build instructions use Ninja.
 
 ```sh
 sudo pacman -S --needed gcc cmake ninja pkgconf qt6-base qt6-svg cmark-gfm tree-sitter tree-sitter-c
+# Optional: WebP and AVIF support
+sudo pacman -S --needed qt6-imageformats libavif
 ```
 
-在项目根目录构建，直接用本 README 试读：
+From the project root, build markread and open this README:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -26,65 +35,73 @@ cmake --build build --parallel 4
 ./build/mdr README.md
 ```
 
-也可以用 `sh install.sh` 代替前两条命令。该脚本只编译，不安装。要安装到当前用户的 `~/.local/bin/`，执行：
+After building, run `sh install.sh` to install `mdr` in `~/.local/bin`.
+
+Run `mdr` without a path to open the file picker, or use `mdr --help` to list the command-line options. markread accepts local UTF-8 files with the extensions `.md`, `.markdown`, `.mdown`, `.mkdn`, and `.mkd`, regardless of case.
+
+markread uses system fonts. It does not download fonts or load external themes. Recommended fonts are PT Serif for body text, Maple Mono or JetBrains Mono for code, DejaVu Math TeX Gyre for math, and Source Han Sans or Noto Sans CJK SC for Chinese. See [DesignSystem.cpp](src/DesignSystem.cpp) and [DesignSystem.h](src/DesignSystem.h) for the font and color definitions.
+
+## Controls
+
+The status bar shows the filename on the left and reading progress plus the current block’s source line and column on the right. The outline is collapsed by default. It hides automatically when the window is narrower than 740 pixels or the document has no headings.
+
+| Action | Result |
+|--------|--------|
+| `Ctrl+O`, click the filename in the status bar, or drop a single file | Open a local Markdown file |
+| `Ctrl+B` | Toggle the outline. Click a heading to jump to it. |
+| `Ctrl+F` / `Esc` | Open or close case-insensitive search |
+| `Enter` / `Shift+Enter` or `F3` / `Shift+F3` | Go to the next or previous match |
+| Drag, double-click, `Ctrl+A`, `Ctrl+C` | Select text, select a word, select all, or copy. Formulas copy as TeX source. |
+| Mouse wheel, `Space` / `Shift+Space`, `Home` / `End` | Scroll, page down or up, or jump to the start or end |
+| Click the upper-right corner of a code block | Copy the entire block |
+| Hold `Shift` and scroll inside a code block, or drag its bottom scrollbar | Scroll that block horizontally |
+
+markread follows links to local Markdown files and heading anchors, such as [Typora extensions](#typora-extensions). Relative paths resolve from the current document’s directory. Ordinary web links do not open.
+
+## Remote images
+
+Use standard Markdown image syntax, such as `![Cover](https://example.org/cover.png)`. Images download when they enter the viewport and retain their original aspect ratio. markread detects the format from the image data, not the URL extension. If a download or decode fails, the viewer shows a message and the alt text. Reload the document to retry.
+
+**Use offline mode for untrusted documents** to prevent requests to image servers. Local images and the local control interface still work:
 
 ```sh
-cmake --install build --prefix "$HOME/.local"
+./build/mdr --offline README.md
 ```
 
-不传文件路径时会弹出文件选择器。`--help` 可查看命令行参数。支持本地 UTF-8 文件，扩展名为 `.md`、`.markdown`、`.mdown`、`.mkdn` 或 `.mkd`，不区分大小写。
+markread only downloads images over `http://` and `https://`. It sends neither cookies nor a `Referer` header. Each request times out after 15 seconds. The viewer follows up to five redirects and rejects redirects from HTTPS to HTTP.
 
-程序使用系统字体，不下载字体或加载外部主题。中文可用思源黑体或 Noto Sans CJK SC，正文、代码和公式分别推荐 PT Serif、Maple Mono 或 JetBrains Mono、DejaVu Math TeX Gyre。配色和字体定义见 [DesignSystem.cpp](src/DesignSystem.cpp) 和 [DesignSystem.h](src/DesignSystem.h)。
+## Source lines and reloading
 
-## 常用操作
-
-底部状态栏左侧是文件名，右侧是阅读进度和当前内容块在源文件中的行列。目录默认收起；窗口宽度不足 740 像素或文档没有标题时，侧栏自动隐藏。
-
-| 操作 | 功能 |
-| --- | --- |
-| `Ctrl+O`、点击状态栏文件名、拖入单个文件 | 打开本地 Markdown |
-| `Ctrl+B` | 显示或隐藏目录，点击标题跳转 |
-| `Ctrl+F`、`Esc` | 打开或关闭查找，匹配时忽略大小写 |
-| `Enter` / `Shift+Enter`、`F3` / `Shift+F3` | 查找下一处 / 上一处 |
-| 拖选、双击、`Ctrl+A`、`Ctrl+C` | 选择文字、选择词、全选、复制；公式复制为 TeX 源文 |
-| 滚轮、空格 / `Shift+空格`、`Home` / `End` | 滚动、翻页、跳到开头 / 末尾 |
-| 点击代码块右上角 | 复制整块代码 |
-| 在代码块内按住 `Shift` 滚动或拖动底部滑块 | 独立横向滚动该代码块 |
-
-支持本地 Markdown 链接和标题锚点，例如[跳到扩展语法示例](#typora-扩展语法)。相对路径基于当前文档所在目录解析。远程链接不打开，远程图片只显示占位符。
-
-## 行号定位与刷新
-
-只需打开文件并定位时，无需启动控制接口：
+To open a file at a specific line, use `--line`. No control socket is required.
 
 ```sh
 ./build/mdr README.md --line 40
 ```
 
-要控制已打开的窗口，先用 `--listen` 指定实例名。窗口打开后再执行 `--remote` 命令：
+To control a running window, give it an instance name with `--listen`. Once the window opens, send commands with `--remote`:
 
 ```sh
 ./build/mdr README.md --listen preview --line 40 &
 
-# 在同一窗口中跳转，不重新读取文件
+# Jump in the same window without rereading the file
 ./build/mdr --remote preview --line 80
 
-# 重读磁盘文件，尽量保留视口顶部的位置
+# Reload from disk and try to keep the top of the viewport in place
 ./build/mdr --remote preview --reload
 
-# 等新文档载入后，定位到指定行
+# Reload first, then jump to the requested line
 ./build/mdr --remote preview --reload --line 60
 ```
 
-- 行号从 1 开始，指源文件的物理行，不是屏幕换行后的行号，也不是代码块内的相对行号。目标尽量显示在视口高度的 1/3 处。空行取最近的可定位内容，等距时取前一行；超过文件末尾时取最后一条可定位内容。
-- 刷新在后台进行，成功后替换文档。读取失败时保留原文档，不弹出对话框。若在阅读器中打开了其他文件，后续命令作用于窗口中的**当前文件**。
-- 实例名可用 1–64 个 ASCII 字母、数字、`_`、`-` 或 `.`，不能以点开头。多个窗口使用不同实例名。`--remote` 不创建窗口、不抢占焦点，也不需要 `DISPLAY`。成功时退出码为 0，失败时非零。
+- Line numbers start at 1 and refer to physical lines in the source file, not wrapped screen lines or offsets within a code block. The viewer tries to place the target one-third of the way down the viewport. For a blank line, it selects the nearest visible content, preferring the preceding line in a tie. A line past the end of the file maps to the last available content.
+- Reloading runs in the background. The new document replaces the old one only on success. If reading fails, the current document stays visible and no dialog appears. If you open another file in the same window, subsequent commands apply to the **current file**.
+- Instance names must be 1–64 characters long and may contain ASCII letters, digits, `_`, `-`, and `.`. They cannot start with a dot. Use a different name for each window. `--remote` does not open a window, steal focus, or require `DISPLAY`. It exits with status 0 on success and a nonzero status on failure.
 
-### 本地控制协议
+### Local control protocol
 
-仅 `--listen NAME` 启用 Unix 域套接字，默认路径为 `$XDG_RUNTIME_DIR/markread/NAME.sock`（运行目录由 Qt 选择）。仅限当前用户访问，不开放网络端口。
+Only `--listen NAME` enables the Unix domain socket. Its default path is `$XDG_RUNTIME_DIR/markread/NAME.sock`, with Qt selecting the runtime directory. Only the current user can access the socket. The viewer does not open a network port.
 
-编辑器需要频繁同步行号时，建议复用一条连接，光标换行时发送 `goto`，保存后发送带行号的 `reload`。请求和响应各占一行 UTF-8 JSON，以换行符结束。每条请求含换行最多 4096 字节。
+For frequent editor updates, reuse one connection. Send `goto` when the cursor moves to a different line and `reload` with the current line number after saving. Each request and response is a single UTF-8 JSON object followed by a newline. Each request is limited to 4096 bytes, including the newline.
 
 ```jsonl
 {"cmd":"goto","line":80}
@@ -92,47 +109,47 @@ cmake --install build --prefix "$HOME/.local"
 {"cmd":"reload","line":60}
 ```
 
-同一连接上的请求按顺序执行。刷新成功响应在新文档载入并完成定位后发出，后续定位请求会等待加载结束。`--remote` 将收到的响应写到标准输出，例如 `{"ok":true}` 或 `{"ok":false,"error":"invalid_line"}`。
+Requests on the same connection run in order. A successful `reload` response is sent only after the document has loaded and any requested jump is complete. Later navigation requests wait for loading to finish. `--remote` prints the response to standard output, for example `{"ok":true}` or `{"ok":false,"error":"invalid_line"}`.
 
-| 错误码 | 含义 |
-| --- | --- |
-| `invalid_json`、`unknown_command` | 请求不是 JSON 对象，或命令无法识别 |
-| `invalid_line` | 缺少必填行号，或行号不是有效的正整数 |
-| `no_document` | 窗口还没有打开文件 |
-| `reload_failed`、`superseded` | 刷新失败，或刷新被打开其他文件的操作取代 |
-| `request_too_large` | 请求超长，服务端将断开连接 |
+| Error code | Meaning |
+|------------|---------|
+| `invalid_json`, `unknown_command` | The request is not a JSON object, or the command is unknown. |
+| `invalid_line` | A required line number is missing, or the value is not a positive integer. |
+| `no_document` | No file is open in the window. |
+| `reload_failed`, `superseded` | Reloading failed, or opening another file took precedence. |
+| `request_too_large` | The request exceeds the size limit. The server closes the connection. |
 
-## Typora 扩展语法
+## Typora extensions
 
-| 写法                               | 阅读效果                       |
-|------------------------------------|--------------------------------|
-| `==重点 **加粗**==`                | ==重点 **加粗**==              |
-| `H~2~O`、`x^2^`、`~~删除~~`        | H~2~O、x^2^、~~删除~~          |
-| `<u>下划线</u>`、`<kbd>Ctrl</kbd>` | <u>下划线</u>、<kbd>Ctrl</kbd> |
-| `:smile:`、`:rocket:`、`:heart:`   | :smile:、:rocket:、:heart:     |
+| Markdown | Rendered in markread |
+|----------|----------------------|
+| `==Highlighted **bold** text==` | ==Highlighted **bold** text== |
+| `H~2~O`, `x^2^`, `~~deleted~~` | H~2~O, x^2^, ~~deleted~~ |
+| `<u>Underline</u>`, `<kbd>Ctrl</kbd>` | <u>Underline</u>, <kbd>Ctrl</kbd> |
+| `:smile:`, `:rocket:`, `:heart:` | :smile:, :rocket:, :heart: |
 
-- 单独一段写 `[toc]` 或 `[TOC]`，可在文内生成可点击目录，与侧栏独立。
-- 正文用 `[^id]` 引用脚注，另起一段写 `[^id]: 脚注内容`。悬停可预览，点击可跳转，点击脚注后的 ↩ 返回首次引用。
-- 上下标内的空格用反斜杠转义，如 `X~long\ text~`。若要显示原始标记可使用行内代码或反斜杠转义，如 `\==原样显示==`。
-- 仅解释无属性的行内格式标签，如 `<mark>`、`<sub>`、`<sup>`、`<u>`、`<kbd>`、`<br>`；不执行 HTML、脚本或样式。表情短码支持常用子集，未知名称保留原文。
+- Put `[toc]` or `[TOC]` in its own paragraph to insert a clickable table of contents, independent of the sidebar.
+- Reference a footnote with `[^id]` and define it in a separate paragraph with `[^id]: Footnote text`. Hover over the reference to preview the note, click to jump to it, and click ↩ to return to the first reference.
+- Escape spaces in subscripts and superscripts with a backslash, as in `X~long\ text~`. To display literal markup, use inline code or escape the opening marker, as in `\==literal==`.
+- markread recognizes a small set of inline formatting tags without attributes, including `<mark>`, `<sub>`, `<sup>`, `<u>`, `<kbd>`, and `<br>`. It does not execute HTML, scripts, or styles. It supports common emoji shortcodes and leaves unknown names unchanged.
 
-## 实现与边界
+## Implementation and limitations
 
-- 工作线程用 cmark-gfm 生成块模型，支持标题、行内格式、引用、嵌套列表、任务列表、分隔线、代码和 GFM 表格。表格以行为单位布局，图片在正文中独立成块。
-- `LayoutEngine` 用树状数组维护估计高度和实测高度，按滚动位置查找块，缓存视口附近的 `QTextLayout`。`RenderEngine` 只绘制可见块和代码行，不会为每段创建控件。极长段落分片排版，搜索不跨块或分片。
-- Tree-sitter 语法在构建时通过 pkg-config 检测。除 C 外可选 C++、Lua、Python、JavaScript、TypeScript、JSON、Rust、Go 和 Bash。未安装 C++ 语法时近似使用 C；其余缺失语法时使用简单词法着色或纯文本。超过 512 Ki 个 UTF-16 码元的单个代码块跳过高亮，仍可滚动和复制。
-- `ImageManager` 在后台解码本地位图和 SVG，缓存上限 64 MiB。含外部引用、DTD、嵌套图片的 SVG 以及超大图片可能被拒绝。图片解码后仅使相关块的布局失效。
-- `$...$` 和 `$$...$$` 使用本地数学排版器生成 SVG，支持上下标、分式、根式、求和、极限、分段函数和常用符号。它不是完整的 LaTeX 引擎；不执行宏或外部命令。不支持的命令尽量保留为文本，Mermaid 围栏按代码显示。
+- **Parsing:** A worker thread uses cmark-gfm to build a block model. Supported elements include headings, inline formatting, blockquotes, nested lists, task lists, thematic breaks, code, and GFM tables. Tables are laid out one row at a time. Images in body text become separate blocks.
+- **Layout and rendering:** `LayoutEngine` uses a Fenwick tree to track estimated and measured heights, locate blocks by scroll position, and cache `QTextLayout` objects near the viewport. `RenderEngine` paints only visible blocks and code lines, without creating a widget for every paragraph. Very long paragraphs are split into smaller pieces. Search does not span blocks or splits.
+- **Syntax highlighting:** The build detects Tree-sitter grammars through pkg-config. C is required. C++, Lua, Python, JavaScript, TypeScript, JSON, Rust, Go, and Bash are optional. C++ falls back to the C grammar. Other missing grammars fall back to basic token coloring or plain text. Code blocks longer than 512 Ki UTF-16 code units skip highlighting but still support scrolling and copying.
+- **Images:** `ImageManager` downloads up to three images at once. Local and remote images share background decoding and a 64 MiB memory cache. The size limit is 32 MiB per image and 4 MiB for SVG. SVGs containing external references, DTDs, or embedded images are rejected. Opening or reloading a document cancels outstanding requests. When an image finishes decoding, only the blocks that use it need a new layout.
+- **Math and diagrams:** A local math renderer converts `$...$` and `$$...$$` to SVG. It supports subscripts, superscripts, fractions, radicals, sums, limits, piecewise functions, and common symbols. It is not a full LaTeX engine and runs neither macros nor external commands. Unsupported commands remain as text where possible. Mermaid fences display as code.
 
-## 测试与性能复测
+## Tests and benchmarks
 
-默认构建会生成 `reader-tests` 和 `reader-bench`。CTest 使用 Qt 的 offscreen 后端，无需图形会话：
+The default build produces `reader-tests` and `reader-bench`. CTest uses Qt’s offscreen backend, so it does not need a graphical session:
 
 ```sh
 ctest --test-dir build --output-on-failure
 ```
 
-要验证 X11 绘制或复测性能，可使用 Xvfb（Arch Linux：`xorg-server-xvfb` 和 `xorg-xauth`）。已有 X11 会话时可以省去 `xvfb-run -a`。
+Use Xvfb to test X11 rendering or run benchmarks. On Arch Linux, install `xorg-server-xvfb` and `xorg-xauth`. If you already have an X11 session, omit `xvfb-run -a`.
 
 ```sh
 QT_QPA_PLATFORM=xcb xvfb-run -a ./build/reader-tests
@@ -140,4 +157,6 @@ QT_QPA_PLATFORM=xcb xvfb-run -a ./build/reader-bench README.md
 QT_QPA_PLATFORM=xcb xvfb-run -a ./build/reader-bench
 ```
 
-基准程序可接受一个本地 Markdown 文件路径；不传路径时在临时目录生成约 10 MiB 的混合文档。它输出从进入 `main` 到窗口初始化的时间、打开文件至正文首次绘制的时间、各 120 次连续滚动和跨页跳转的 P95 耗时，以及进程峰值 RSS。数据包含 Qt 和解析树开销，不包含程序装载、文件选择器或显示器呈现延迟，不等同于冷启动保证。
+`reader-bench` accepts a local Markdown file. Without a path, it generates a mixed-content document of about 10 MiB in a temporary directory. It reports the time from entry into `main` to window initialization, the time from opening the file to the first content paint, the 95th-percentile latency for 120 scrolls and 120 jumps measured separately, and peak process RSS.
+
+The measurements include Qt and parse-tree overhead. They exclude executable loading, the file picker, and display presentation latency. They do not represent a guaranteed cold-start time.

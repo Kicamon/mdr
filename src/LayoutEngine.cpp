@@ -345,7 +345,7 @@ void LayoutEngine::measure(int id, BlockLayout &out) {
                 out.code = &code;
                 h = D::CodeHeader + D::CodeLine * code.starts.size() + D::CodeFooter;
         } else if (b.kind == Kind::Image) {
-                const QString path = LinkHandler::resolve(document->path, b.target).path;
+                const QString path = document->imageSource(b.target);
                 out.imagePath = path;
                 if (!path.isEmpty()) {
                         imageBlocks[path].insert(id);

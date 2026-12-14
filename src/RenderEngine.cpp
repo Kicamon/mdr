@@ -118,9 +118,13 @@ void drawImage(QPainter &p, ImageManager &images, const BlockLayout &l, const Bl
         p.fillRect(l.box, D::Surface);
         p.setPen(D::Dim);
         p.setFont(D::ui(D::OutlineSize));
-        QString message = l.imagePath.isEmpty()      ? "未加载外部图片" :
-                          images.failed(l.imagePath) ? "无法读取图片" :
-                                                       "正在载入图片…";
+        QString message;
+        if (l.imagePath.isEmpty()) {
+                message = LinkHandler::isWebImage(QUrl(b.target)) ? "离线模式，未加载图片" :
+                                                                    "不支持的图片地址";
+        } else {
+                message = images.failed(l.imagePath) ? "图片加载失败" : "正在载入图片…";
+        }
         if (!b.text.isEmpty()) {
                 message += "  ·  " + b.text;
         }
