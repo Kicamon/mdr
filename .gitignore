@@ -1,0 +1,45 @@
+# Out-of-source CMake builds
+/build/
+/build-*/
+/cmake-build-*/
+/out/build/
+/CMakeUserPresets.json
+/compile_commands.json
+
+# In-source CMake, Ninja, CTest and Qt autogen files
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/install_manifest*.txt
+/Makefile
+/build*.ninja
+/.ninja_deps
+/.ninja_log
+/CTestTestfile.cmake
+/DartConfiguration.tcl
+/Testing/
+/.cmake/api/
+/.qt/
+/*_autogen/
+
+# Local binaries and profiling data
+/mdr
+/reader-tests
+/reader-bench
+*.o
+*.a
+*.so
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+
+# Local editor settings and caches
+/.cache/clangd/
+/.idea/
+/.vscode/
+/.qtcreator/
+/CMakeLists.txt.user*
+*.swp
+*.swo
+*~
