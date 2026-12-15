@@ -113,31 +113,13 @@ Node *match(cmark_syntax_extension *, cmark_parser *, Node *, unsigned char ch,
 }
 
 int tagStyle(QStringView tag) {
-        if (tag == u"u") {
-                return Underline;
-        }
-        if (tag == u"mark") {
-                return Highlight;
-        }
-        if (tag == u"kbd") {
-                return Keyboard;
-        }
-        if (tag == u"sup") {
-                return Superscript;
-        }
-        if (tag == u"sub") {
-                return Subscript;
-        }
-        if (tag == u"b" || tag == u"strong") {
-                return Bold;
-        }
-        if (tag == u"i" || tag == u"em") {
-                return Italic;
-        }
-        if (tag == u"s" || tag == u"del") {
-                return Strike;
-        }
-        return 0;
+        static const QHash<QStringView, int> styles{ { u"u", Underline },   { u"mark", Highlight },
+                                                     { u"kbd", Keyboard },  { u"sup", Superscript },
+                                                     { u"sub", Subscript }, { u"b", Bold },
+                                                     { u"strong", Bold },   { u"i", Italic },
+                                                     { u"em", Italic },     { u"s", Strike },
+                                                     { u"del", Strike } };
+        return styles.value(tag);
 }
 } // namespace
 
@@ -145,10 +127,8 @@ void Typora::FreeExtension::operator()(cmark_syntax_extension *extension) const 
         cmark_syntax_extension_free(cmark_get_default_mem_allocator(), extension);
 }
 
-std::unique_ptr<cmark_syntax_extension, Typora::FreeExtension> Typora::extension() {
-        std::unique_ptr<cmark_syntax_extension, FreeExtension> ext(cmark_syntax_extension_new("typo"
-                                                                                              "r"
-                                                                                              "a"));
+Typora::Extension Typora::extension() {
+        Extension ext(cmark_syntax_extension_new("typora"));
         cmark_llist *chars = nullptr;
         // The GFM strikethrough extension already declares '~'. Do not register
         // it twice: GFM must remain the owner of its delimiter stack.
@@ -161,14 +141,14 @@ std::unique_ptr<cmark_syntax_extension, Typora::FreeExtension> Typora::extension
         return ext;
 }
 
-QHash<cmark_node *, int> Typora::pairedStyles(Node *parent) {
+QHash<cmark_node *, int> Typora::pairedStyles(Node *first) {
         struct Marker {
                 Node *node;
                 QString tag;
         };
         QVector<Marker> stack;
         QHash<Node *, int> changes;
-        for (auto *node = cmark_node_first_child(parent); node; node = cmark_node_next(node)) {
+        for (auto *node = first; node; node = cmark_node_next(node)) {
                 const auto type = cmark_node_get_type(node);
                 int style;
                 QString tag;

@@ -6,6 +6,7 @@
 #include <QCache>
 #include <QSet>
 #include <QTextLayout>
+#include <QThreadPool>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -49,7 +50,6 @@ struct TextRun {
 
 struct CodeLayout {
         QVector<int> starts;
-        QVector<CodeHighlighter::Range> colors;
         int offset = 0, width = 0, gutter = 0;
         explicit CodeLayout(const Block &block);
         int lineAt(int offset) const;
@@ -75,7 +75,9 @@ struct Hit {
         enum Action { Text, Copy, Scroll } action = Text;
 };
 
-class LayoutEngine {
+class LayoutEngine : public QObject {
+        Q_OBJECT
+        using Colors = QVector<CodeHighlighter::Range>;
         const MarkdownDocument *document = nullptr;
         int width = 0;
         int margin = 0;
@@ -84,14 +86,23 @@ class LayoutEngine {
         QCache<int, BlockLayout> cache{ 384 };
         std::unordered_map<int, CodeLayout> codes;
         QCache<quint64, TextRun> codeLines{ 512 };
+        QCache<int, Colors> syntax{ 1024 * 1024 }; // Cost in highlight ranges
+        QVector<quint64> uncolored;
+        QThreadPool highlighter;
+        quint64 generation = 0;
+        bool highlighting = false;
         QCache<QString, FormulaImage> formulas{ 16 * 1024 };
         QHash<QString, QSet<int>> imageBlocks;
 
         void resetHeights();
+        Colors lineColors(int id, quint64 key);
         FormulaImage formula(const QString &source, int size, bool display);
         std::unique_ptr<TextRun> shape(const Block &block, int start, int length, qreal available,
                                        Qt::Alignment align = Qt::AlignLeft);
         void measure(int id, BlockLayout &out);
+
+    signals:
+        void highlightingReady();
 
     public:
         ImageManager images;

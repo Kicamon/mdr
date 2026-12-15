@@ -4,9 +4,11 @@
 #include <QClipboard>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPaintEvent>
 #include <QScrollBar>
 #include <QToolTip>
 #include <algorithm>
+#include <cmath>
 
 MarkdownView::MarkdownView(QWidget *parent)
     : QAbstractScrollArea(parent) {
@@ -24,6 +26,8 @@ MarkdownView::MarkdownView(QWidget *parent)
         });
         autoScroll.setInterval(25);
         connect(&autoScroll, &QTimer::timeout, this, &MarkdownView::extendSelection);
+        connect(&engine, &LayoutEngine::highlightingReady, viewport(),
+                qOverload<>(&QWidget::update));
         connect(&engine.images, &ImageManager::ready, this, [this](const QString &path) {
                 engine.invalidateImage(path);
                 viewport()->update();
@@ -54,8 +58,6 @@ void MarkdownView::setDocument(std::shared_ptr<const MarkdownDocument> value,
         selecting = false;
         scrollBlock = -1;
         pressedLink.clear();
-        matches.clear();
-        current = -1;
         state = {};
         doc = std::move(value);
         engine.setDocument(doc.get());
@@ -73,6 +75,7 @@ void MarkdownView::setDocument(std::shared_ptr<const MarkdownDocument> value,
 }
 
 void MarkdownView::adjustBar(int top) {
+        paintedTop = -1;
         auto *bar = verticalScrollBar();
         const QSignalBlocker blocker(bar);
         bar->setRange(0, std::max(0, engine.documentHeight() - viewport()->height()));
@@ -107,13 +110,16 @@ void MarkdownView::revealPosition(Position position) {
         viewport()->update();
 }
 
-void MarkdownView::paintEvent(QPaintEvent *) {
+void MarkdownView::paintEvent(QPaintEvent *event) {
         auto *bar = verticalScrollBar();
         adjustBar(engine.layoutVisibleRange(bar->value(), viewport()->height()));
         const int top = bar->value();
+        paintedTop = top;
+        const auto dirty = doc->model.count() ? event->rect() : viewport()->rect();
         QPainter painter(viewport());
-        RenderEngine::paint(painter, { 0, top, viewport()->width(), viewport()->height() }, engine,
-                            state);
+        painter.translate(0, dirty.top());
+        RenderEngine::paint(painter, { 0, top + dirty.top(), viewport()->width(), dirty.height() },
+                            engine, state);
         const int percent = bar->maximum() ? qRound(100. * top / bar->maximum()) : 0;
         emit positionChanged(engine.findBlockAt(top + 16), percent);
 }
@@ -124,41 +130,53 @@ void MarkdownView::resizeEvent(QResizeEvent *event) {
 }
 
 void MarkdownView::scrollContentsBy(int, int) {
-        viewport()->update();
+        // Height corrections update the bar with signals blocked, so use the
+        // last painted origin, not QAbstractScrollArea's accumulated delta.
+        auto *bar = verticalScrollBar();
+        const int dy = paintedTop - bar->value();
+        const qreal pixels = dy * viewport()->devicePixelRatioF();
+        if (paintedTop >= 0 && std::abs(dy) <= viewport()->height() / 2 &&
+            bar->value() != bar->maximum() && pixels == std::round(pixels)) {
+                viewport()->scroll(0, dy);
+        } else {
+                viewport()->update();
+        }
+        paintedTop = -1;
 }
 
 void MarkdownView::find(const QString &query, bool reveal) {
-        matches.clear();
-        state.query = query;
-        if (!query.isEmpty()) {
+        state.matches.clear();
+        state.matchLength = query.size();
+        if (query.isEmpty()) {
+                state.matches.shrink_to_fit();
+        } else {
                 for (int i = 0; i < doc->model.count(); ++i) {
                         const auto &s = doc->model.blocks[i].text;
                         int pos = 0;
                         while ((pos = s.indexOf(query, pos, Qt::CaseInsensitive)) >= 0) {
-                                matches.push_back({ i, pos });
+                                state.matches.push_back({ i, pos });
                                 pos += query.size();
                         }
                 }
         }
-        current = matches.empty() ? -1 : 0;
+        state.current = state.matches.empty() ? -1 : 0;
         showMatch(reveal);
 }
 
 void MarkdownView::nextMatch(bool backwards) {
-        if (matches.empty()) {
+        if (state.matches.empty()) {
                 return;
         }
-        const int count = matches.size();
-        current = (current + (backwards ? count - 1 : 1)) % count;
+        const int count = state.matches.size();
+        state.current = (state.current + (backwards ? count - 1 : 1)) % count;
         showMatch();
 }
 
 void MarkdownView::showMatch(bool reveal) {
-        state.match = current < 0 ? Position{} : matches[current];
-        if (reveal && current >= 0) {
-                revealPosition(state.match);
+        if (reveal && state.current >= 0) {
+                revealPosition(state.matches[state.current]);
         }
-        emit matchesChanged(current + 1, matches.size());
+        emit matchesChanged(state.current + 1, state.matches.size());
         viewport()->update();
 }
 

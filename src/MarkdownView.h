@@ -45,8 +45,7 @@ class MarkdownView : public QAbstractScrollArea {
         std::shared_ptr<const MarkdownDocument> doc;
         LayoutEngine engine;
         ReadingState state;
-        std::vector<Position> matches;
-        int current = -1;
+        int paintedTop = -1;
         bool selecting = false;
         QString pressedLink;
         QPointF pointer;

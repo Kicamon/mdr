@@ -3,8 +3,9 @@
 #include "LayoutEngine.h"
 
 struct ReadingState {
-        Position anchor, caret, match;
-        QString query;
+        Position anchor, caret;
+        std::vector<Position> matches;
+        int current = -1, matchLength = 0;
         int copied = -1;
 };
 

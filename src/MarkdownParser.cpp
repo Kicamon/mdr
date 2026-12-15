@@ -4,8 +4,9 @@
 #include <cmark-gfm.h>
 #include <cmark-gfm-core-extensions.h>
 #include <algorithm>
-#include <cstring>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -21,6 +22,9 @@ class MathTokens {
 
     public:
         int sourceLine(int line) const {
+                if (foldedLines.isEmpty()) {
+                        return line;
+                }
                 // Each multi-line display formula is one token in cmark's input.
                 const auto end = std::lower_bound(foldedLines.cbegin(), foldedLines.cend(), line);
                 return line + int(end - foldedLines.cbegin());
@@ -98,8 +102,13 @@ class MathTokens {
                                                 foldedLines.append(line);
                                         }
                                 }
+                                if (formulas.isEmpty()) {
+                                        out.reserve(src.size());
+                                }
                                 out += prefix;
-                                out += token + QString::number(formulas.size()) + QChar(0xe001);
+                                out += token;
+                                out += QString::number(formulas.size());
+                                out += QChar(0xe001);
                                 formulas.append(src.mid(begin, j + n - begin));
                                 copied = i = j + n;
                                 break;
@@ -185,7 +194,8 @@ class Builder {
                 const int id = model.count();
                 auto &index = model.sourceIndex;
                 index.add(b.sourceLine, { id, 0 });
-                for (const auto &[line, offset] : std::as_const(lineStarts)) {
+                for (int i = 1; i < lineStarts.size(); ++i) {
+                        const auto [line, offset] = lineStarts[i];
                         index.add(line, { id, offset });
                 }
                 lineStarts.clear();
@@ -194,6 +204,7 @@ class Builder {
                         index.add(line, { id, 0 });
                         for (int i = b.text.indexOf('\n'); i >= 0;
                              i = b.text.indexOf('\n', i + 1)) {
+                                ++b.codeLines;
                                 index.add(++line, { id, i + 1 });
                         }
                 } else if (b.kind == Kind::Formula) {
@@ -218,7 +229,7 @@ class Builder {
                 if (depth > 128) {
                         return;
                 }
-                const auto markers = Typora::pairedStyles(parent);
+                std::optional<QHash<Node *, int>> markers;
                 QVector<int> outerStyles;
                 auto append = [&](const QString &s, int extra = 0,
                                   const QString &destination = {}) {
@@ -256,7 +267,11 @@ class Builder {
                                         b.spans.append(
                                             { int(b.text.size()), n, style | extra, href });
                                 }
-                                b.text += remaining.first(n);
+                                if (b.text.isEmpty() && n == s.size()) {
+                                        b.text = s;
+                                } else {
+                                        b.text += remaining.first(n);
+                                }
                                 remaining = remaining.sliced(n);
                                 if (!remaining.isEmpty()) {
                                         push(b, ctx);
@@ -266,9 +281,13 @@ class Builder {
                 };
                 for (auto *node = cmark_node_first_child(parent); node;
                      node = cmark_node_next(node)) {
-                        if (!markers.isEmpty()) {
-                                const auto change = markers.constFind(node);
-                                if (change != markers.cend()) {
+                        const auto type = cmark_node_get_type(node);
+                        if (type == CMARK_NODE_CUSTOM_INLINE || type == CMARK_NODE_HTML_INLINE) {
+                                if (!markers) {
+                                        markers = Typora::pairedStyles(node);
+                                }
+                                const auto change = markers->constFind(node);
+                                if (change != markers->cend()) {
                                         if (*change) {
                                                 outerStyles.append(style);
                                                 style |= *change;
@@ -278,7 +297,6 @@ class Builder {
                                         continue;
                                 }
                         }
-                        const auto type = cmark_node_get_type(node);
                         const int line = cmark_node_get_start_line(node);
                         if (line > 0) {
                                 ctx.line = tokens.sourceLine(line);
@@ -360,9 +378,8 @@ class Builder {
                                         extra = Bold;
                                 } else if (type == CMARK_NODE_EMPH) {
                                         extra = Italic;
-                                } else if (!std::strcmp(cmark_node_get_type_string(node), "striketh"
-                                                                                          "ro"
-                                                                                          "ugh")) {
+                                } else if (std::string_view(cmark_node_get_type_string(node)) ==
+                                           "strikethrough") {
                                         extra = Strike;
                                 }
                                 inlines(node, b, ctx, style | extra, link, depth + 1);
@@ -384,6 +401,7 @@ class Builder {
                         ctx.line = tokens.sourceLine(cmark_node_get_start_line(row));
                         b.level = model.count() - first;
                         b.alignments = align;
+                        b.cells.reserve(columns);
                         for (auto *cell = cmark_node_first_child(row); cell;
                              cell = cmark_node_next(cell)) {
                                 const int col = b.cells.size();
@@ -421,19 +439,21 @@ class Builder {
                                 --ctx.quote;
                                 break;
                         case CMARK_NODE_LIST: {
+                                const bool ordered = cmark_node_get_list_type(node) ==
+                                                     CMARK_ORDERED_LIST;
                                 int number = cmark_node_get_list_start(node);
                                 for (auto *item = cmark_node_first_child(node); item;
                                      item = cmark_node_next(item)) {
-                                        Context child{ ctx.indent + 1, ctx.quote, "•" };
-                                        if (!std::strcmp(cmark_node_get_type_string(item), "tasklis"
-                                                                                           "t")) {
-                                                child.marker =
+                                        Context child{ ctx.indent + 1, ctx.quote,
+                                                       QStringLiteral("•") };
+                                        const std::string_view name =
+                                            cmark_node_get_type_string(item);
+                                        if (name == "tasklist") {
+                                                const bool checked =
                                                     cmark_gfm_extensions_get_tasklist_item_checked(
-                                                        item) ?
-                                                        "☑" :
-                                                        "☐";
-                                        } else if (cmark_node_get_list_type(node) ==
-                                                   CMARK_ORDERED_LIST) {
+                                                        item);
+                                                child.marker = checked ? u'☑' : u'☐';
+                                        } else if (ordered) {
                                                 child.marker = QString::number(number++) + '.';
                                         }
                                         blocks(item, child, depth + 1);
@@ -498,7 +518,7 @@ class Builder {
                                 push(b, ctx);
                                 break;
                         default:
-                                if (!std::strcmp(cmark_node_get_type_string(node), "table")) {
+                                if (std::string_view(cmark_node_get_type_string(node)) == "table") {
                                         table(node, ctx);
                                 } else {
                                         blocks(node, ctx, depth + 1);
@@ -517,13 +537,14 @@ class Builder {
                 // Use one virtual block per entry rather than one giant text layout.
                 // Bound expansion in documents containing many repeated [toc] markers.
                 const int count = model.headings.size();
-                if (contents.size() > std::max(1, 100000 / count)) {
-                        contents.resize(std::max(1, 100000 / count));
+                const int limit = std::max(1, 100000 / count);
+                if (contents.size() > limit) {
+                        contents.resize(limit);
                 }
-                std::deque<Block> original;
-                original.swap(model.blocks);
-                int index = 0, slot = 0;
-                for (auto &block : original) {
+                auto original = std::exchange(model.blocks, {});
+                int slot = 0;
+                for (int index = 0; !original.empty(); ++index) {
+                        auto &block = original.front();
                         if (slot < contents.size() && index == contents[slot]) {
                                 ++slot;
                                 for (const auto &heading : std::as_const(model.headings)) {
@@ -540,7 +561,7 @@ class Builder {
                         } else {
                                 model.blocks.push_back(std::move(block));
                         }
-                        ++index;
+                        original.pop_front();
                 }
                 auto adjust = [&](int &id) {
                         const auto before =
@@ -573,24 +594,35 @@ class Builder {
 };
 } // namespace
 
-DocumentModel MarkdownParser::parse(const QByteArray &utf8) {
+DocumentModel MarkdownParser::parse(QByteArray utf8) {
         MathTokens tokens;
-        auto source = tokens.protect(utf8);
+        utf8 = tokens.protect(utf8);
         cmark_gfm_core_extensions_ensure_registered();
         auto extra = Typora::extension();
+        int options = CMARK_OPT_VALIDATE_UTF8 | CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE;
+        // Footnote resolution walks the whole tree, even if there are no references.
+        if (utf8.contains("[^")) {
+                options |= CMARK_OPT_FOOTNOTES;
+        }
         std::unique_ptr<cmark_parser, decltype(&cmark_parser_free)> parser(
-            cmark_parser_new(CMARK_OPT_VALIDATE_UTF8 | CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE |
-                             CMARK_OPT_FOOTNOTES),
-            cmark_parser_free);
+            cmark_parser_new(options), cmark_parser_free);
         cmark_parser_attach_syntax_extension(parser.get(), extra.get());
-        for (const char *name : { "table", "strikethrough", "tasklist", "autolink" }) {
+        auto attach = [&](const char *name) {
                 cmark_parser_attach_syntax_extension(parser.get(),
                                                      cmark_find_syntax_extension(name));
+        };
+        attach("table");
+        attach("strikethrough");
+        attach("tasklist");
+        // The GFM email pass also sees decoded entities, e.g. &commat;.
+        if (utf8.contains('@') || utf8.contains('&') || utf8.contains("://") ||
+            utf8.contains("www.")) {
+                attach("autolink");
         }
-        cmark_parser_feed(parser.get(), source.constData(), source.size());
+        cmark_parser_feed(parser.get(), utf8.constData(), utf8.size());
+        utf8.clear();
         std::unique_ptr<Node, decltype(&cmark_node_free)> root(cmark_parser_finish(parser.get()),
                                                                cmark_node_free);
-        source.clear();
         parser.reset();
         return Builder(tokens).build(root.get());
 }

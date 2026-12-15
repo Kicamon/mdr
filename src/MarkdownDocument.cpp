@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QUrl>
+#include <utility>
 
 bool LinkHandler::isMarkdown(const QString &path) {
         static const QStringList suffixes{ "md", "markdown", "mdown", "mkdn", "mkd" };
@@ -69,12 +70,12 @@ bool MarkdownDocument::load(const QString &filePath, QString &error) {
                 error = file.errorString();
                 return false;
         }
-        const QByteArray data = file.readAll();
+        QByteArray data = file.readAll();
         if (file.error() != QFileDevice::NoError) {
                 error = file.errorString();
                 return false;
         }
-        model = MarkdownParser::parse(data);
+        model = MarkdownParser::parse(std::move(data));
         path = info.absoluteFilePath();
         error.clear();
         return true;

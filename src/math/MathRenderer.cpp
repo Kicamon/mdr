@@ -4,12 +4,12 @@
 #include <QFontMetricsF>
 #include <QHash>
 #include <QPainter>
-#include <QPainterPath>
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QSvgGenerator>
 
 #include <algorithm>
+#include <utility>
 
 namespace
 {
@@ -387,8 +387,8 @@ class Parser {
                 }
                 if (token == u"\\frac" || token == u"\\dfrac" || token == u"\\tfrac" ||
                     token == u"\\binom") {
-                        const bool full = token == u"\\dfrac" || (style.display && token != u"\\tfr"
-                                                                                            u"ac");
+                        const bool full = token == u"\\dfrac" ||
+                                          (token != u"\\tfrac" && style.display);
                         const Style child = full ? Style{ em, false } : smaller(style);
                         const auto num = atom(child);
                         const auto den = atom(child);
@@ -467,7 +467,7 @@ class Parser {
 
 } // namespace
 
-MathSvg renderMath(const QString &tex, const QFont &font, const QColor &color, bool display) {
+MathPath layoutMath(QStringView tex, const QFont &font, bool display) {
         if (tex.isEmpty() || tex.size() > 2048 || font.pixelSize() < 1 || font.pixelSize() > 512) {
                 return {};
         }
@@ -485,6 +485,16 @@ MathSvg renderMath(const QString &tex, const QFont &font, const QColor &color, b
                 return {};
         }
 
+        box.path.setFillRule(Qt::WindingFill);
+        box.path.translate(-left, -top);
+        return { std::move(box.path), size, -top };
+}
+
+MathSvg renderMath(const QString &tex, const QFont &font, const QColor &color, bool display) {
+        const auto drawing = layoutMath(tex, font, display);
+        if (drawing.path.isEmpty()) {
+                return {};
+        }
         MathSvg result;
         QBuffer buffer(&result.svg);
         if (!buffer.open(QIODevice::WriteOnly)) {
@@ -492,18 +502,17 @@ MathSvg renderMath(const QString &tex, const QFont &font, const QColor &color, b
         }
         QSvgGenerator generator;
         generator.setOutputDevice(&buffer);
-        generator.setSize(size);
-        generator.setViewBox(QRect(QPoint(), size));
+        generator.setSize(drawing.size);
+        generator.setViewBox(QRect(QPoint(), drawing.size));
         QPainter painter;
         if (!painter.begin(&generator)) {
                 return {};
         }
-        box.path.setFillRule(Qt::WindingFill);
-        painter.fillPath(box.path.translated(-left, -top), color);
+        painter.fillPath(drawing.path, color);
         if (!painter.end()) {
                 return {};
         }
-        result.size = size;
-        result.baseline = -top;
+        result.size = drawing.size;
+        result.baseline = drawing.baseline;
         return result;
 }

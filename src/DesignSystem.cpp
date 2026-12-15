@@ -7,7 +7,7 @@
 
 namespace Design
 {
-static QFont font(QStringList families, int size, bool bold) {
+static QFont font(const QStringList &families, int size, bool bold = false) {
         QFont result;
         result.setFamilies(families);
         result.setPixelSize(size);
@@ -16,22 +16,26 @@ static QFont font(QStringList families, int size, bool bold) {
 }
 
 QFont body(int level) {
-        constexpr int sizes[] = { BodySize, 30, 23, 21, 18, 16, 16 };
-        return font({ "PT Serif", "Liberation Serif", "Source Han Sans SC", "Noto Sans CJK SC",
-                      "DejaVu Serif" },
-                    sizes[std::clamp(level, 0, 6)], level >= 2 && level != 3);
+        static const QStringList families{ "PT Serif", "Liberation Serif", "Source Han Sans SC",
+                                           "Noto Sans CJK SC", "DejaVu Serif" };
+        static const QFont faces[]{ font(families, BodySize), font(families, 30),
+                                    font(families, 23, true), font(families, 21),
+                                    font(families, 18, true), font(families, 16, true),
+                                    font(families, 16, true) };
+        return faces[std::clamp(level, 0, 6)];
 }
 
 QFont ui(int size, bool bold) {
-        return font({ "Inter", "Noto Sans", "Source Han Sans SC", "Noto Sans CJK SC",
-                      "DejaVu Sans" },
-                    size, bold);
+        static const QStringList families{ "Inter", "Noto Sans", "Source Han Sans SC",
+                                           "Noto Sans CJK SC", "DejaVu Sans" };
+        return font(families, size, bold);
 }
 
 QFont mono(int size) {
-        return font({ "Maple Mono", "JetBrains Mono", "DejaVu Sans Mono", "Source Han Sans SC",
-                      "Noto Sans CJK SC" },
-                    size, false);
+        static const QStringList families{ "Maple Mono", "JetBrains Mono", "DejaVu Sans Mono",
+                                           "Source Han Sans SC", "Noto Sans CJK SC" };
+        static const QFont code = font(families, CodeSize), small = font(families, SmallSize);
+        return size == CodeSize ? code : size == SmallSize ? small : font(families, size);
 }
 
 QFont status(bool bold) {
@@ -42,32 +46,32 @@ QFont status(bool bold) {
 }
 
 QFont math(int size) {
-        return font({ "DejaVu Math TeX Gyre", "Cambria Math", "Noto Sans Math", "DejaVu Serif",
-                      "Source Han Sans SC" },
-                    size, false);
+        static const QStringList families{ "DejaVu Math TeX Gyre", "Cambria Math", "Noto Sans Math",
+                                           "DejaVu Serif", "Source Han Sans SC" };
+        return font(families, size);
 }
 
 QColor syntax(CodeHighlighter::Token token) {
         using enum CodeHighlighter::Token;
         switch (token) {
         case Keyword:
-                return QColor("#c792ea");
+                return QColor(0xc792ea);
         case Operator:
-                return QColor("#89ddff");
+                return QColor(0x89ddff);
         case Number:
-                return QColor("#f07178");
+                return QColor(0xf07178);
         case Function:
-                return QColor("#82aaff");
+                return QColor(0x82aaff);
         case String:
-                return QColor("#c3e88d");
+                return QColor(0xc3e88d);
         case Comment:
-                return QColor("#929292");
+                return QColor(0x929292);
         case Type:
-                return QColor("#decb6b");
+                return QColor(0xdecb6b);
         case Builtin:
-                return QColor("#ffcb6b");
+                return QColor(0xffcb6b);
         case Constant:
-                return QColor("#f78c6c");
+                return QColor(0xf78c6c);
         }
         return Code;
 }

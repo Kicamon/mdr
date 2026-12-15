@@ -16,6 +16,7 @@
 #include <QListView>
 #include <QMimeData>
 #include <QPainter>
+#include <QScreen>
 #include <QScrollBar>
 #include <QSvgRenderer>
 #include <QTcpServer>
@@ -113,6 +114,17 @@ class ReaderTests : public QObject {
                 QCOMPARE(b[11].target, "cpp");
                 QCOMPARE(b[11].text, "int n = 23;");
                 QCOMPARE(b[12].text, "<script>alert(1)</script>");
+        }
+
+        void autolinks() {
+                const auto link = [](const QByteArray &source) {
+                        const auto model = MarkdownParser::parse(source);
+                        return model.blocks.front().spans.value(0).link;
+                };
+                QCOMPARE(link("www.example.org"), "http://www.example.org");
+                QCOMPARE(link("https://example.org"), "https://example.org");
+                QCOMPARE(link("name@example.org"), "mailto:name@example.org");
+                QCOMPARE(link("name&commat;example.org"), "mailto:name@example.org");
         }
 
         void typoraInline() {
@@ -245,6 +257,8 @@ $\frac{1}{2}$
                 }
                 QVERIFY(run.objects[0].rect.right() <= run.objects[1].rect.left());
                 QCOMPARE(run.toSource(run.layout.text().size()), run.length);
+                const auto code = run.layout.formats().last();
+                QCOMPARE(run.layout.text().mid(code.start, code.length), "$a_b$");
                 const auto &display = *engine.layout(1).runs[0];
                 QCOMPARE(display.objects.size(), 1);
                 QVERIFY(display.objects[0].rect.height() > 20);
@@ -322,6 +336,19 @@ $\frac{1}{2}$
                 images.request(svg);
                 QTRY_COMPARE(ready.count(), 4);
                 QVERIFY(images.size(path).isEmpty());
+        }
+
+        void imageCacheNeverUpscales() {
+                QTemporaryDir dir;
+                const auto path = dir.filePath("large.png");
+                QImage image(1500, 1500, QImage::Format_ARGB32);
+                image.fill(Qt::blue);
+                QVERIFY(image.save(path));
+                ImageManager images;
+                QSignalSpy ready(&images, &ImageManager::ready);
+                images.request(path);
+                QTRY_COMPARE(ready.count(), 1);
+                QCOMPARE(images.request(path).size(), image.size());
         }
 
         void imageSources() {
@@ -532,6 +559,37 @@ $\frac{1}{2}$
                 QCOMPARE(end + 500, engine.documentHeight());
         }
 
+        void incrementalScroll() {
+                if (QGuiApplication::platformName() != "offscreen") {
+                        QSKIP("Compare backing-store pixels only on the offscreen platform");
+                }
+                auto doc = std::make_shared<MarkdownDocument>();
+                const QByteArray part = "# Title\n\n**Body** $x^2$ and text.\n\n"
+                                        "~~~c\nint n;\n~~~\n\n";
+                doc->model = MarkdownParser::parse(part.repeated(200));
+                MarkdownView view;
+                view.resize(560, 420);
+                view.setDocument(doc);
+                view.find("text", false);
+                view.show();
+                QVERIFY(QTest::qWaitForWindowExposed(&view));
+                auto snapshot = [&] {
+                        QCoreApplication::processEvents();
+                        return view.screen()
+                            ->grabWindow(view.winId(), 0, 0, view.viewport()->width(),
+                                         view.viewport()->height())
+                            .toImage();
+                };
+                auto *bar = view.verticalScrollBar();
+                for (int delta : { 60, 112, -48, 8200, -120, 36 }) {
+                        bar->setValue(bar->value() + delta);
+                        const auto scrolled = snapshot();
+                        QVERIFY(!scrolled.isNull());
+                        view.viewport()->update();
+                        QCOMPARE(snapshot(), scrolled);
+                }
+        }
+
         void longParagraph() {
                 const QString s = QString(4095, 'a') + "🎉" + QString(12000, u'中');
                 auto doc = std::make_shared<MarkdownDocument>();
@@ -560,6 +618,7 @@ $\frac{1}{2}$
                 const auto &first = engine.layout(0);
                 QVERIFY(first.maxOffset() > 0);
                 QCOMPARE(first.code->starts.size(), 5001);
+                QCOMPARE(doc.model.blocks[0].codeLines, first.code->starts.size());
                 const auto *row = &engine.codeLine(0, 4000);
                 QCOMPARE(row->layout.text(), "line");
                 QCOMPARE(&engine.codeLine(0, 4000), row);
@@ -569,6 +628,29 @@ $\frac{1}{2}$
                 const auto &last = engine.codeLine(0, 5000);
                 QCOMPARE(engine.reveal({ 0, last.start }),
                          engine.y(0) + Design::CodeHeader + 5000 * Design::CodeLine);
+        }
+
+        void backgroundHighlighting() {
+                MarkdownDocument before, after;
+                const auto body = QByteArray("int f(void) { return 1; }\n").repeated(1000);
+                before.model = MarkdownParser::parse("~~~c\n" + body + "~~~");
+                after.model = MarkdownParser::parse("~~~c\n// next\n" + body + "~~~");
+                LayoutEngine engine;
+                engine.setViewportWidth(500, 0);
+                engine.setDocument(&before);
+                engine.layout(0);
+                QVERIFY(engine.codeLine(0, 0).layout.formats().isEmpty());
+
+                // Replace the document before the first queued result is delivered.
+                engine.setDocument(&after);
+                engine.layout(0);
+                QVERIFY(engine.codeLine(0, 0).layout.formats().isEmpty());
+                QTRY_VERIFY(!engine.codeLine(0, 0).layout.formats().isEmpty());
+                const auto comment = engine.codeLine(0, 0).layout.formats().first();
+                QCOMPARE(comment.length, 7);
+                QCOMPARE(comment.format.foreground().color(),
+                         Design::syntax(CodeHighlighter::Token::Comment));
+                QVERIFY(!engine.codeLine(0, 1).layout.formats().isEmpty());
         }
 
         void codeAndCopy() {
@@ -636,6 +718,15 @@ $\frac{1}{2}$
                 QCOMPARE(index.lookup(26).block, 9);
                 QCOMPARE(index.lookup(10000).block, 9);
                 QCOMPARE(MarkdownParser::parse("\n\n").sourceIndex.lookup(1).block, -1);
+
+                const auto toc = MarkdownParser::parse("[toc]\n\n# A\n\n[toc]\n\n"
+                                                       "Notes[^b] [^a].\n\n"
+                                                       "[^a]: early\n\n[^b]: late\n\n# B\n");
+                QCOMPARE(toc.sourceIndex.lookup(5).block, 3);
+                QCOMPARE(toc.sourceIndex.lookup(9).block, 8);
+                QCOMPARE(toc.sourceIndex.lookup(11).block, 7);
+                QCOMPARE(toc.sourceIndex.lookup(13).block, 6);
+                QCOMPARE(toc.anchors.value("b"), 6);
 
                 const auto notes = MarkdownParser::parse("Note[^a]\n\n[^a]: body\n\n# End\n");
                 QCOMPARE(notes.sourceIndex.lookup(3).block, 2);

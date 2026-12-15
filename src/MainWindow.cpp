@@ -142,7 +142,7 @@ MainWindow::MainWindow(QWidget *parent, bool offline)
                 if (!index.isValid()) {
                         return;
                 }
-                view->scrollToBlock(headings->items[index.row()].block);
+                view->scrollToBlock(headings->items.at(index.row()).block);
                 view->setFocus();
         };
         connect(outline, &QListView::clicked, this, jump);

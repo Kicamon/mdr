@@ -10,8 +10,9 @@ namespace Typora
 struct FreeExtension {
         void operator()(cmark_syntax_extension *extension) const;
 };
-std::unique_ptr<cmark_syntax_extension, FreeExtension> extension();
+using Extension = std::unique_ptr<cmark_syntax_extension, FreeExtension>;
+Extension extension();
 
 // Only matched markers appear here: start -> style bit, end -> 0.
-QHash<cmark_node *, int> pairedStyles(cmark_node *parent);
+QHash<cmark_node *, int> pairedStyles(cmark_node *first);
 }

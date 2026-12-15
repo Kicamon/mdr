@@ -12,8 +12,10 @@ void SourceIndex::add(int line, Position position) {
 void SourceIndex::finish() {
         // Footnotes are rendered at the end, not where they were defined.
         const auto before = [](const Entry &a, const Entry &b) { return a.line < b.line; };
-        if (!std::is_sorted(entries.cbegin(), entries.cend(), before)) {
-                std::stable_sort(entries.begin(), entries.end(), before);
+        const auto start = std::is_sorted_until(entries.begin(), entries.end(), before);
+        if (start != entries.end()) {
+                std::stable_sort(start, entries.end(), before);
+                std::inplace_merge(entries.begin(), start, entries.end(), before);
         }
 }
 

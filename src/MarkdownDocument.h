@@ -34,6 +34,7 @@ struct Block {
         int level = 0; // Heading level, or zero-based table row
         int indent = 0, quote = 0;
         int sourceLine = 1, sourceColumn = 1;
+        int codeLines = 1;
         bool continuation = false; // Virtual slice of the preceding paragraph
         QString marker;
         QString text;
@@ -78,7 +79,7 @@ struct DocumentModel {
 
 class MarkdownParser {
     public:
-        static DocumentModel parse(const QByteArray &utf8);
+        static DocumentModel parse(QByteArray utf8);
 };
 
 namespace LinkHandler

@@ -8,8 +8,7 @@ namespace D = Design;
 
 namespace
 {
-void drawRun(QPainter &p, const TextRun &run, int id, const Block &block,
-             const ReadingState &state) {
+void drawRun(QPainter &p, const TextRun &run, int id, const ReadingState &state) {
         QList<QTextLayout::FormatRange> marks;
         auto mark = [&](int from, int to, const QColor &color, bool active = false) {
                 const auto start = run.toGlyph(std::max(from, run.start));
@@ -24,22 +23,22 @@ void drawRun(QPainter &p, const TextRun &run, int id, const Block &block,
                 }
                 marks.append({ start, end - start, format });
         };
-        if (!state.query.isEmpty()) {
-                const auto s = QStringView(block.text).sliced(run.start, run.length);
-                int pos = 0;
-                while ((pos = s.indexOf(state.query, pos, Qt::CaseInsensitive)) >= 0) {
-                        const int offset = run.start + pos;
-                        const bool active = state.match == Position{ id, offset };
-                        mark(offset, offset + state.query.size(),
+        if (!state.matches.empty()) {
+                const auto &hits = state.matches;
+                const Position first{ id, run.start - state.matchLength + 1 };
+                auto it = std::lower_bound(hits.begin(), hits.end(), first);
+                for (; it != hits.end() && it->block == id && it->offset < run.start + run.length;
+                     ++it) {
+                        const bool active = it - hits.begin() == state.current;
+                        mark(it->offset, it->offset + state.matchLength,
                              active ? (run.objects.isEmpty() ? D::Search : D::Selected) : D::Match,
                              active);
-                        pos += state.query.size();
                 }
         }
         const auto [first, last] = std::minmax(state.anchor, state.caret);
         if (id >= first.block && id <= last.block && first != last) {
                 mark(first.block == id ? first.offset : 0,
-                     last.block == id ? last.offset : block.text.size(), D::Selected);
+                     last.block == id ? last.offset : run.start + run.length, D::Selected);
         }
         run.layout.draw(&p, run.origin, marks);
         for (const auto &obj : run.objects) {
@@ -70,15 +69,18 @@ void drawCode(QPainter &p, LayoutEngine &engine, int id, const BlockLayout &l,
         p.setPen(Qt::NoPen);
         p.setBrush(D::Surface);
         p.drawRoundedRect(l.box, 7, 7);
-        p.setPen(D::Dim);
-        p.setFont(D::mono(D::SmallSize));
-        const auto title = l.box.adjusted(14, 0, -84, 0);
-        p.drawText(QRectF(title.left(), title.top(), title.width(), D::CodeHeader),
-                   Qt::AlignLeft | Qt::AlignVCenter,
-                   p.fontMetrics().elidedText(b.target, Qt::ElideRight, title.width()));
-        p.setFont(D::ui(D::SmallSize));
-        p.setPen(state.copied == id ? D::Checked : D::Link);
-        p.drawText(l.copyRect(), Qt::AlignCenter, state.copied == id ? "已复制" : "复制代码");
+        if (top < area.top()) {
+                p.setPen(D::Dim);
+                p.setFont(D::mono(D::SmallSize));
+                const auto title = l.box.adjusted(14, 0, -84, 0);
+                p.drawText(QRectF(title.left(), title.top(), title.width(), D::CodeHeader),
+                           Qt::AlignLeft | Qt::AlignVCenter,
+                           p.fontMetrics().elidedText(b.target, Qt::ElideRight, title.width()));
+                p.setFont(D::ui(D::SmallSize));
+                p.setPen(state.copied == id ? D::Checked : D::Link);
+                p.drawText(l.copyRect(), Qt::AlignCenter,
+                           state.copied == id ? "已复制" : "复制代码");
+        }
         p.fillRect(QRectF(l.box.left() + code.gutter, area.top(), 1, area.height()), D::Border);
         p.setFont(D::mono(D::SmallSize));
         const int first = std::max(0, qFloor((top - area.top()) / D::CodeLine));
@@ -93,10 +95,10 @@ void drawCode(QPainter &p, LayoutEngine &engine, int id, const BlockLayout &l,
                 p.setClipRect(area, Qt::IntersectClip);
                 p.translate(area.left() - code.offset, lineY);
                 p.setPen(D::Code);
-                drawRun(p, engine.codeLine(id, i), id, b, state);
+                drawRun(p, engine.codeLine(id, i), id, state);
                 p.restore();
         }
-        if (l.maxOffset()) {
+        if (bottom > area.bottom() && l.maxOffset()) {
                 p.setPen(Qt::NoPen);
                 p.setBrush(D::Border);
                 p.drawRoundedRect(l.track(), 3, 3);
@@ -147,11 +149,8 @@ void RenderEngine::paint(QPainter &p, const QRect &viewport, LayoutEngine &engin
                 return;
         }
         const auto &model = engine.model();
-        for (int id = first; id < model.count(); ++id) {
-                const int y = engine.y(id);
-                if (y > viewport.bottom()) {
-                        break;
-                }
+        int y = engine.y(first);
+        for (int id = first; id < model.count() && y <= viewport.bottom(); ++id) {
                 const auto &b = model.blocks[id];
                 const auto &l = engine.layout(id);
                 const auto &box = l.box;
@@ -163,8 +162,8 @@ void RenderEngine::paint(QPainter &p, const QRect &viewport, LayoutEngine &engin
                                            D::Rule);
                         }
                 }
-                if (b.marker == "☐" || b.marker == "☑") {
-                        const bool checked = b.marker == "☑";
+                if (b.marker == u"☐" || b.marker == u"☑") {
+                        const bool checked = b.marker == u"☑";
                         p.save();
                         p.translate(box.left() - 22, box.top() + (D::BodyLine - 13) / 2.);
                         p.setPen(QPen(checked ? D::Checked : D::Dim, 1.5, Qt::SolidLine,
@@ -192,7 +191,7 @@ void RenderEngine::paint(QPainter &p, const QRect &viewport, LayoutEngine &engin
                         drawImage(p, engine.images, l, b);
                         break;
                 case Kind::TableRow:
-                        if (!b.level || b.level % 2 == 0) {
+                        if (b.level % 2 == 0) {
                                 p.fillRect(box, b.level ? D::Stripe : D::Border);
                         }
                         for (qreal x : l.dividers) {
@@ -211,8 +210,9 @@ void RenderEngine::paint(QPainter &p, const QRect &viewport, LayoutEngine &engin
                 }
                 p.setPen(b.quote ? D::Muted : D::Text);
                 for (const auto &run : l.runs) {
-                        drawRun(p, *run, id, b, state);
+                        drawRun(p, *run, id, state);
                 }
                 p.restore();
+                y += l.height;
         }
 }

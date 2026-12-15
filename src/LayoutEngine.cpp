@@ -4,10 +4,10 @@
 #include "math/MathRenderer.h"
 #include <QFontMetricsF>
 #include <QPainter>
-#include <QSvgRenderer>
 #include <algorithm>
 #include <bit>
 #include <numeric>
+#include <utility>
 
 namespace D = Design;
 
@@ -77,24 +77,31 @@ int TextRun::toSource(int glyph) const {
 
 int TextRun::hit(QPointF point, bool onCharacter) const {
         point -= origin;
-        for (int i = 0; i < layout.lineCount(); ++i) {
-                const auto line = layout.lineAt(i);
-                if (i + 1 < layout.lineCount() && point.y() >= layout.lineAt(i + 1).y()) {
-                        continue;
-                }
-                if (onCharacter && !line.naturalTextRect().contains(point)) {
-                        return -1;
-                }
-                return toSource(line.xToCursor(point.x(), onCharacter ?
-                                                              QTextLine::CursorOnCharacter :
-                                                              QTextLine::CursorBetweenCharacters));
+        int first = 0, end = layout.lineCount();
+        if (!end) {
+                return start;
         }
-        return start;
+        while (first + 1 < end) {
+                const int mid = (first + end) / 2;
+                if (point.y() < layout.lineAt(mid).y()) {
+                        end = mid;
+                } else {
+                        first = mid;
+                }
+        }
+        const auto line = layout.lineAt(first);
+        if (onCharacter && !line.naturalTextRect().contains(point)) {
+                return -1;
+        }
+        const auto mode = onCharacter ? QTextLine::CursorOnCharacter :
+                                        QTextLine::CursorBetweenCharacters;
+        return toSource(line.xToCursor(point.x(), mode));
 }
 
 CodeLayout::CodeLayout(const Block &block) {
         const QString &s = block.text;
         int longest = 0, columns = 0;
+        starts.reserve(block.codeLines);
         starts.append(0);
         for (int i = 0; i < s.size(); ++i) {
                 if (s[i] == '\n') {
@@ -111,11 +118,6 @@ CodeLayout::CodeLayout(const Block &block) {
         gutter =
             26 +
             QFontMetrics(D::mono(D::SmallSize)).horizontalAdvance(QString::number(starts.size()));
-        // A pathological multi-megabyte fence should remain scrollable without
-        // building a second, much larger syntax tree on the GUI thread.
-        if (s.size() <= 512 * 1024) {
-                colors = CodeHighlighter::highlight(s, block.target);
-        }
 }
 
 int CodeLayout::lineAt(int offset) const {
@@ -155,23 +157,21 @@ FormulaImage LayoutEngine::formula(const QString &source, int size, bool display
         if (auto *cached = formulas.object(key)) {
                 return *cached;
         }
-        const int delimiter = source.startsWith("$$") ? 2 : 1;
-        const auto svg = renderMath(source.mid(delimiter, source.size() - 2 * delimiter).trimmed(),
-                                    D::math(size), D::Text, display);
-        if (svg.svg.isEmpty() || svg.size.width() * svg.size.height() > 512 * 1024) {
+        const int delimiter = source.startsWith(u"$$") ? 2 : 1;
+        const auto tex = QStringView(source).sliced(delimiter, source.size() - 2 * delimiter);
+        const auto drawing = layoutMath(tex.trimmed(), D::math(size), display);
+        if (drawing.path.isEmpty() || drawing.size.width() * drawing.size.height() > 512 * 1024) {
                 return {};
         }
-        QSvgRenderer renderer(svg.svg);
-        if (!renderer.isValid()) {
-                return {};
-        }
-        // Rasterize once at 2x for fractional DPI and smooth down-scaling.
-        QImage image((svg.size * 2).toSize(), QImage::Format_ARGB32_Premultiplied);
+        // Rasterize the native path at 2x without a round trip through SVG.
+        QImage image(drawing.size * 2, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
         QPainter painter(&image);
-        renderer.render(&painter);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.scale(2, 2);
+        painter.fillPath(drawing.path, D::Text);
         painter.end();
-        FormulaImage result{ image, svg.size, svg.baseline };
+        FormulaImage result{ image, drawing.size, drawing.baseline };
         formulas.insert(key, new FormulaImage(result), 1 + image.sizeInBytes() / 1024);
         return result;
 }
@@ -190,15 +190,12 @@ std::unique_ptr<TextRun> LayoutEngine::shape(const Block &b, int start, int leng
         if (b.quote) {
                 font.setItalic(true);
         }
-        const QFontMetricsF metrics(font);
         QString text;
         QList<QTextLayout::FormatRange> formats;
         int cursor = start;
 
         auto addSpan = [&](const Span &span) {
                 const int at = span.start;
-                text += QStringView(b.text).sliced(cursor, at - cursor);
-                cursor = at + span.length;
                 QTextCharFormat fmt;
                 if (span.style & Highlight) {
                         fmt.setBackground(D::Mark);
@@ -214,12 +211,15 @@ std::unique_ptr<TextRun> LayoutEngine::shape(const Block &b, int start, int leng
                                 math.baseline *= scale;
                                 // A single transparent glyph reserves the object's advance. Qt
                                 // still owns line breaking, shaping and bidirectional ordering.
+                                text += QStringView(b.text).sliced(cursor, at - cursor);
+                                cursor = at + span.length;
                                 const int glyph = text.size();
                                 const QChar placeholder(0x25a1);
                                 fmt.setForeground(Qt::transparent);
                                 fmt.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-                                fmt.setFontLetterSpacing(math.size.width() + 3 -
-                                                         metrics.horizontalAdvance(placeholder));
+                                const auto advance =
+                                    QFontMetricsF(font).horizontalAdvance(placeholder);
+                                fmt.setFontLetterSpacing(math.size.width() + 3 - advance);
                                 formats.append({ glyph, 1, fmt });
                                 run->objects.append({ glyph,
                                                       at,
@@ -263,8 +263,7 @@ std::unique_ptr<TextRun> LayoutEngine::shape(const Block &b, int start, int leng
                 if (span.style & Highlight) {
                         fmt.setForeground(D::MarkText);
                 }
-                formats.append({ int(text.size()), span.length, fmt });
-                text += QStringView(b.text).sliced(at, span.length);
+                formats.append({ int(text.size()) + at - cursor, span.length, fmt });
         };
         if (display) {
                 addSpan({ start, length, Math, {} });
@@ -275,7 +274,13 @@ std::unique_ptr<TextRun> LayoutEngine::shape(const Block &b, int start, int leng
                         addSpan(*first);
                 }
         }
-        text += QStringView(b.text).sliced(cursor, start + length - cursor);
+        // Ordinary spans only affect formatting; share the block's text until
+        // a formula actually needs replacing with a placeholder glyph.
+        if (cursor == start) {
+                text = b.text.mid(start, length);
+        } else {
+                text += QStringView(b.text).sliced(cursor, start + length - cursor);
+        }
         text.replace('\n', QChar::LineSeparator);
         auto &layout = run->layout;
         layout.setFont(font);
@@ -397,6 +402,9 @@ void LayoutEngine::measure(int id, BlockLayout &out) {
 
 void LayoutEngine::setDocument(const MarkdownDocument *doc) {
         document = doc;
+        ++generation;
+        syntax.clear();
+        uncolored.clear();
         images.reset();
         imageBlocks.clear();
         codes.clear();
@@ -415,8 +423,8 @@ void LayoutEngine::resetHeights() {
                         int h;
                         switch (b.kind) {
                         case Kind::Code:
-                                h = D::CodeHeader + (1 + b.text.count('\n')) * D::CodeLine +
-                                    D::CodeFooter + 15;
+                                h = D::CodeHeader + b.codeLines * D::CodeLine + D::CodeFooter +
+                                    (b.indent ? 7 : 15);
                                 break;
                         case Kind::Heading:
                                 h = b.level == 1 ? 96 : 65;
@@ -481,8 +489,10 @@ BlockLayout &LayoutEngine::layout(int id) {
         }
         auto *out = new BlockLayout;
         measure(id, *out);
-        index.add(id, out->height - heights[id]);
-        heights[id] = out->height;
+        if (out->height != heights[id]) {
+                index.add(id, out->height - heights[id]);
+                heights[id] = out->height;
+        }
         cache.insert(id, out);
         return *out;
 }
@@ -501,9 +511,12 @@ int LayoutEngine::layoutVisibleRange(int top, int viewportHeight) {
                 space -= layout(i).height;
         }
         const int actual = layout(first).height;
-        top = y(first) + std::min(offset, actual - 1);
-        for (int i = first + 1; i < model().count() && y(i) < top + viewportHeight * 1.5; ++i) {
-                layout(i);
+        const int firstY = y(first);
+        top = firstY + std::min(offset, actual - 1);
+        const int end = top + viewportHeight + (viewportHeight + 1) / 2;
+        int next = firstY + actual;
+        for (int i = first + 1; i < model().count() && next < end; ++i) {
+                next += layout(i).height;
         }
         if (bottom || top + viewportHeight > documentHeight()) {
                 int remaining = viewportHeight;
@@ -513,6 +526,55 @@ int LayoutEngine::layoutVisibleRange(int top, int viewportHeight) {
                 top = documentHeight() - viewportHeight;
         }
         return std::max(0, top);
+}
+
+LayoutEngine::Colors LayoutEngine::lineColors(int id, quint64 key) {
+        const auto &block = model().blocks[id];
+        if (block.target.isEmpty() || block.text.size() > 512 * 1024) {
+                return {};
+        }
+        if (const auto *cached = syntax.object(id)) {
+                return *cached;
+        }
+        auto store = [this, id](const Colors &colors) {
+                syntax.insert(id, new Colors(colors), std::max<qsizetype>(16, colors.size()));
+        };
+        if (block.text.size() <= 16 * 1024) {
+                auto colors = CodeHighlighter::highlight(block.text, block.target);
+                store(colors);
+                return colors;
+        }
+
+        // Show large fences immediately. Only run one parse at a time: on
+        // repaint only the still-visible lines will request another block.
+        uncolored.append(key);
+        if (!highlighting) {
+                highlighting = true;
+                auto finish = [this, store, ticket = generation](const Colors &colors) {
+                        highlighting = false;
+                        if (ticket == generation) {
+                                store(colors);
+                        }
+                        for (auto line : std::as_const(uncolored)) {
+                                codeLines.remove(line);
+                        }
+                        uncolored.clear();
+                        emit highlightingReady();
+                };
+                highlighter.start([this, finish, text = block.text, lang = block.target] {
+                        const auto result = CodeHighlighter::highlight(text, lang);
+                        QMetaObject::invokeMethod(
+                            this, [finish, result] { finish(result); }, Qt::QueuedConnection);
+                });
+        }
+        return {};
+}
+
+// Spans and syntax colors are sorted, non-overlapping UTF-16 ranges.
+static auto firstOverlapping(const auto &ranges, int offset) {
+        return std::partition_point(ranges.cbegin(), ranges.cend(), [offset](const auto &range) {
+                return range.start + range.length <= offset;
+        });
 }
 
 TextRun &LayoutEngine::codeLine(int id, int line) {
@@ -538,11 +600,9 @@ TextRun &LayoutEngine::codeLine(int id, int line) {
         opt.setTabStopDistance(QFontMetricsF(font).horizontalAdvance(' ') * 4);
         layout.setTextOption(opt);
         QList<QTextLayout::FormatRange> formats;
-        auto it = std::lower_bound(code.colors.cbegin(), code.colors.cend(), start,
-                                   [](const auto &range, int pos) {
-                                           return range.start + range.length <= pos;
-                                   });
-        for (; it != code.colors.cend() && it->start < end; ++it) {
+        const auto colors = lineColors(id, key);
+        auto it = firstOverlapping(colors, start);
+        for (; it != colors.cend() && it->start < end; ++it) {
                 QTextCharFormat fmt;
                 fmt.setForeground(D::syntax(it->token));
                 const int left = std::max(it->start, start);
@@ -595,11 +655,11 @@ Hit LayoutEngine::hitTest(QPointF point) {
                 if (point.y() >= l.box.top() && point.y() <= l.box.bottom()) {
                         hit.position.offset = run.hit(point);
                 }
-                const int at = run.hit(point, true);
-                for (const Span &s : b.spans) {
-                        if (at >= s.start && at < s.start + s.length) {
-                                hit.link = s.link;
-                                break;
+                if (!b.spans.isEmpty()) {
+                        const int at = run.hit(point, true);
+                        const auto span = firstOverlapping(b.spans, at);
+                        if (span != b.spans.cend() && span->start <= at) {
+                                hit.link = span->link;
                         }
                 }
         } else if (b.kind == Kind::Image && l.box.contains(point) && !b.spans.isEmpty()) {

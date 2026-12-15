@@ -1,5 +1,6 @@
 #include "CodeHighlighter.h"
 
+#include <QHash>
 #include <QRegularExpression>
 #include <tree_sitter/api.h>
 #include <bit>
@@ -26,82 +27,65 @@ namespace
 {
 
 const TSLanguage *grammar(QStringView lang) {
-        if (lang == u"c" || lang == u"h") {
-                return tree_sitter_c();
-        }
+        static const QHash<QStringView, const TSLanguage *> languages{
+                { u"c", tree_sitter_c() },
 #ifdef HAVE_TS_cpp
-        if (lang == u"cpp") {
-                return tree_sitter_cpp();
-        }
+                { u"cpp", tree_sitter_cpp() },
 #else
-        if (lang == u"cpp") {
-                return tree_sitter_c();
-        }
+                { u"cpp", tree_sitter_c() },
 #endif
 #ifdef HAVE_TS_lua
-        if (lang == u"lua") {
-                return tree_sitter_lua();
-        }
+                { u"lua", tree_sitter_lua() },
 #endif
 #ifdef HAVE_TS_python
-        if (lang == u"python") {
-                return tree_sitter_python();
-        }
+                { u"python", tree_sitter_python() },
 #endif
 #ifdef HAVE_TS_javascript
-        if (lang == u"javascript") {
-                return tree_sitter_javascript();
-        }
+                { u"javascript", tree_sitter_javascript() },
 #endif
 #ifdef HAVE_TS_typescript
-        if (lang == u"typescript") {
-                return tree_sitter_typescript();
-        }
+                { u"typescript", tree_sitter_typescript() },
 #endif
 #ifdef HAVE_TS_json
-        if (lang == u"json") {
-                return tree_sitter_json();
-        }
+                { u"json", tree_sitter_json() },
 #endif
 #ifdef HAVE_TS_rust
-        if (lang == u"rust") {
-                return tree_sitter_rust();
-        }
+                { u"rust", tree_sitter_rust() },
 #endif
 #ifdef HAVE_TS_go
-        if (lang == u"go") {
-                return tree_sitter_go();
-        }
+                { u"go", tree_sitter_go() },
 #endif
 #ifdef HAVE_TS_bash
-        if (lang == u"bash") {
-                return tree_sitter_bash();
-        }
+                { u"bash", tree_sitter_bash() },
 #endif
-        return nullptr;
+        };
+        return languages.value(lang);
 }
 
 QVector<Range> fallback(const QString &text, QStringView lang) {
-        QString pattern;
-        if (lang == u"python" || lang == u"bash") {
-                pattern = QStringLiteral("(#[^\\n]*)");
-        } else if (lang == u"lua") {
-                pattern = QStringLiteral("(--[^\\n]*)");
-        } else if (lang == u"javascript" || lang == u"typescript" || lang == u"json" ||
-                   lang == u"rust" || lang == u"go") {
-                pattern = QStringLiteral("(//[^\\n]*)");
-        } else {
-                return {};
-        }
         // Each alternative has one capture, in the same order as tokens below.
-        pattern += QStringLiteral(
+        static const QString suffix = QStringLiteral(
             R"rx(|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))rx"
             R"(|\b(\d+(?:\.\d+)?)\b|\b(true|false|null|nil|True|False|None)\b)"
             R"(|\b(if|else|for|while|in|return|def|class|import|from|function|local|end|const|let|var|fn|func|package|export)\b)");
+        const QRegularExpression *pattern;
+        if (lang == u"python" || lang == u"bash") {
+                static const QRegularExpression re(QStringLiteral("(#[^\\n]*)") + suffix);
+                pattern = &re;
+        } else if (lang == u"lua") {
+                static const QRegularExpression re(QStringLiteral("(--[^\\n]*)") + suffix);
+                pattern = &re;
+        } else if (lang == u"javascript" || lang == u"typescript" || lang == u"json" ||
+                   lang == u"rust" || lang == u"go") {
+                static const QRegularExpression re(QStringLiteral("(//[^\\n]*)") + suffix);
+                pattern = &re;
+        } else {
+                return {};
+        }
         constexpr Token tokens[] = { Token::Comment, Token::String, Token::Number, Token::Constant,
                                      Token::Keyword };
         QVector<Range> result;
-        auto matches = QRegularExpression(pattern).globalMatch(text);
+        auto matches = pattern->globalMatch(text);
         while (matches.hasNext()) {
                 const auto match = matches.next();
                 result.append({ int(match.capturedStart()), int(match.capturedLength()),
@@ -144,10 +128,8 @@ std::optional<Token> classify(TSNode node, QStringView text, int start, int end)
                 }
         }
         if (!ts_node_is_named(node) && !kind.empty()) {
-                if (kind.starts_with('#') && kind.size() > 1) {
-                        return Token::Keyword;
-                }
-                if (text[start].isLetter() || text[start] == u'_') {
+                if ((kind.starts_with('#') && kind.size() > 1) || text[start].isLetter() ||
+                    text[start] == u'_') {
                         return Token::Keyword;
                 }
                 if (QStringView(u"+-*/%=!<>&|^~?:#").contains(text[start])) {
@@ -163,28 +145,15 @@ QVector<Range> highlight(const QString &text, const QString &language) {
         if (text.isEmpty() || text.size() > INT_MAX) {
                 return {};
         }
-        QString lang = language.trimmed().toLower();
-        if (lang == u"c++" || lang == u"cc" || lang == u"cxx" || lang == u"hpp") {
-                lang = QStringLiteral("cpp");
-        }
-        if (lang == u"py") {
-                lang = QStringLiteral("python");
-        }
-        if (lang == u"js" || lang == u"jsx") {
-                lang = QStringLiteral("javascript");
-        }
-        if (lang == u"ts") {
-                lang = QStringLiteral("typescript");
-        }
-        if (lang == u"rs") {
-                lang = QStringLiteral("rust");
-        }
-        if (lang == u"golang") {
-                lang = QStringLiteral("go");
-        }
-        if (lang == u"sh" || lang == u"shell") {
-                lang = QStringLiteral("bash");
-        }
+        static const QHash<QStringView, QStringView> aliases{
+                { u"h", u"c" },           { u"c++", u"cpp" },        { u"cc", u"cpp" },
+                { u"cxx", u"cpp" },       { u"hpp", u"cpp" },        { u"py", u"python" },
+                { u"js", u"javascript" }, { u"jsx", u"javascript" }, { u"ts", u"typescript" },
+                { u"rs", u"rust" },       { u"golang", u"go" },      { u"sh", u"bash" },
+                { u"shell", u"bash" }
+        };
+        const auto name = language.trimmed().toLower();
+        const auto lang = aliases.value(name, name);
         const auto *syntax = grammar(lang);
         if (!syntax) {
                 return fallback(text, lang);

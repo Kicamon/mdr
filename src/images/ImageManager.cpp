@@ -339,9 +339,11 @@ void ImageManager::decode(DecodeJob job) {
                 const QSize original = image.size();
                 // Keep adjacent large photos resident together rather than causing an
                 // eviction/decode loop every time the viewport straddles two images.
-                if (image.sizeInBytes() > cacheBytes / 8) {
-                        image =
-                            image.scaled(1800, 1800, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                constexpr int maxSide = 1800;
+                if (image.sizeInBytes() > cacheBytes / 8 &&
+                    qMax(original.width(), original.height()) > maxSide) {
+                        image = image.scaled(maxSide, maxSide, Qt::KeepAspectRatio,
+                                             Qt::SmoothTransformation);
                 }
                 QMetaObject::invokeMethod(
                     this,
