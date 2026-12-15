@@ -342,7 +342,7 @@ void LayoutEngine::measure(int id, BlockLayout &out) {
                 }
         }
         const int w = width - left;
-        qreal h = 0;
+        qreal boxLeft = left, boxWidth = w, h = 0;
         if (b.kind == Kind::Rule) {
                 h = 16;
         } else if (b.kind == Kind::Code) {
@@ -356,8 +356,24 @@ void LayoutEngine::measure(int id, BlockLayout &out) {
                         imageBlocks[path].insert(id);
                 }
                 const auto size = images.size(path);
-                h = size.isEmpty() ? D::ImagePlaceholder :
-                                     size.height() * std::min(1., qreal(w) / size.width());
+                if (b.imageWidth) {
+                        boxWidth = b.widthPercent ? w * b.imageWidth / 100. :
+                                                    std::min(w, b.imageWidth);
+                }
+                if (!size.isEmpty()) {
+                        const auto drawnWidth = std::min(boxWidth, qreal(size.width()));
+                        h = size.height() * drawnWidth / size.width();
+                        if (b.alignment != Alignment::Default) {
+                                boxWidth = drawnWidth;
+                        }
+                } else {
+                        h = D::ImagePlaceholder;
+                }
+                if (b.alignment == Alignment::Right) {
+                        boxLeft += w - boxWidth;
+                } else if (b.alignment != Alignment::Left) {
+                        boxLeft += (w - boxWidth) / 2;
+                }
         } else if (b.kind == Kind::TableRow) {
                 const int total =
                     std::accumulate(b.columnWeights.cbegin(), b.columnWeights.cend(), 0);
@@ -384,8 +400,11 @@ void LayoutEngine::measure(int id, BlockLayout &out) {
                         }
                 }
         } else {
-                auto run = shape(b, 0, b.text.size(), w,
-                                 b.kind == Kind::Formula ? Qt::AlignHCenter : Qt::AlignLeft);
+                const bool center = b.kind == Kind::Formula || b.alignment == Alignment::Center;
+                const auto align = center                          ? Qt::AlignHCenter :
+                                   b.alignment == Alignment::Right ? Qt::AlignRight :
+                                                                     Qt::AlignLeft;
+                auto run = shape(b, 0, b.text.size(), w, align);
                 run->origin = QPointF(left, top);
                 h = run->height;
                 if (b.kind == Kind::Heading && b.level == 1) {
@@ -393,7 +412,7 @@ void LayoutEngine::measure(int id, BlockLayout &out) {
                 }
                 out.runs.push_back(std::move(run));
         }
-        out.box = QRectF(left, top, w, qCeil(h));
+        out.box = QRectF(boxLeft, top, boxWidth, qCeil(h));
         out.height = std::max(1, top + qCeil(h) + bottom);
         if (out.code) {
                 out.code->offset = std::min(out.code->offset, out.maxOffset());

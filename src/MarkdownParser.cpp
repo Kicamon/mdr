@@ -1,4 +1,5 @@
 #include "MarkdownDocument.h"
+#include "Html.h"
 #include "TyporaInline.h"
 
 #include <cmark-gfm.h>
@@ -150,7 +151,10 @@ class MathTokens {
         }
 
         QString literal(const char *value) const {
-                const auto s = QString::fromUtf8(value);
+                return restore(QString::fromUtf8(value));
+        }
+
+        QString restore(const QString &s) const {
                 if (formulas.isEmpty() || !s.contains(token)) {
                         return s;
                 }
@@ -224,60 +228,127 @@ class Builder {
                 }
         }
 
-        void inlines(Node *parent, Block &b, Context &ctx, int style = 0, const QString &link = {},
+        void appendText(Block &b, Context &ctx, const QString &s, int style, const QString &href) {
+                const auto split = [&] {
+                        const auto align = b.alignment;
+                        push(b, ctx);
+                        b.alignment = align;
+                        b.continuation = true;
+                };
+                // Do not hand an entire multi-megabyte paragraph to a single
+                // QTextLayout. Split on a word boundary when possible; keep the
+                // source contiguous when copying, and never split a formula.
+                constexpr int limit = 4096;
+                QStringView remaining(s);
+                while (!remaining.isEmpty()) {
+                        int n = remaining.size();
+                        if (b.kind == Kind::Paragraph) {
+                                if (b.text.size() >= limit) {
+                                        split();
+                                }
+                                if (!(style & Math) && n > limit) {
+                                        n = limit;
+                                        while (n > limit - 128 && !remaining[n - 1].isSpace()) {
+                                                --n;
+                                        }
+                                        if (n == limit - 128) {
+                                                n = limit;
+                                        }
+                                        if (remaining[n - 1].isHighSurrogate()) {
+                                                --n;
+                                        }
+                                }
+                        }
+                        if (lineStarts.isEmpty() || lineStarts.last().first != ctx.line) {
+                                lineStarts.emplaceBack(ctx.line, int(b.text.size()));
+                        }
+                        if (style || !href.isEmpty()) {
+                                b.spans.append({ int(b.text.size()), n, style, href });
+                        }
+                        if (b.text.isEmpty() && n == s.size()) {
+                                b.text = s;
+                        } else {
+                                b.text += remaining.first(n);
+                        }
+                        remaining = remaining.sliced(n);
+                        if (!remaining.isEmpty()) {
+                                split();
+                        }
+                }
+        }
+
+        void restoreImage(Block &b, const QString &link) {
+                b.target = tokens.restore(b.target);
+                b.text = tokens.restore(b.text);
+                if (!link.isEmpty()) {
+                        b.spans = { { 0, int(b.text.size()), 0, link } };
+                }
+        }
+
+        bool htmlBlocks(Node *node, Context &ctx) {
+                auto parts = Html::parseBlock(cmark_node_get_literal(node));
+                if (!parts) {
+                        return false;
+                }
+                const int base = cmark_node_get_start_line(node) - 1;
+                for (auto &part : *parts) {
+                        auto &b = part.block;
+                        if (b.kind == Kind::Heading && part.runs.isEmpty()) {
+                                continue;
+                        }
+                        Context local{ ctx.indent + b.indent, ctx.quote + b.quote,
+                                       b.marker.isEmpty() ? std::exchange(ctx.marker, {}) :
+                                                            b.marker,
+                                       tokens.sourceLine(base + b.sourceLine),
+                                       ctx.column + b.sourceColumn - 1 };
+                        const int first = model.count();
+                        if (b.kind == Kind::Image) {
+                                restoreImage(b, tokens.restore(b.spans.value(0).link));
+                        } else if (b.kind == Kind::Code) {
+                                b.text = tokens.restore(b.text);
+                        } else {
+                                if (b.kind == Kind::TableRow) {
+                                        b.cells.append(0);
+                                }
+                                lineStarts.emplaceBack(local.line, 0);
+                                for (const auto &run : std::as_const(part.runs)) {
+                                        local.line = tokens.sourceLine(base + run.line);
+                                        if (b.kind == Kind::TableRow && run.text == u"\t") {
+                                                b.text += '\t';
+                                                b.cells.append(b.text.size());
+                                                continue;
+                                        }
+                                        const auto link = tokens.restore(run.link);
+                                        tokens.expand(run.text, [&](const QString &s, bool math) {
+                                                const int style = math && !(run.style & Mono) ?
+                                                                      run.style | Math :
+                                                                      run.style;
+                                                appendText(b, local, s, style, link);
+                                        });
+                                }
+                        }
+                        push(b, local);
+                        if (!part.anchor.isEmpty()) {
+                                const auto anchor = LinkHandler::slug(part.anchor);
+                                if (!anchor.isEmpty() && !model.anchors.contains(anchor)) {
+                                        model.anchors.insert(anchor, first);
+                                }
+                        }
+                }
+                return true;
+        }
+
+        void inlines(Node *parent, Block &b, Context &ctx, int style = 0, QString link = {},
                      int depth = 0) {
                 if (depth > 128) {
                         return;
                 }
-                std::optional<QHash<Node *, int>> markers;
-                QVector<int> outerStyles;
+                std::optional<Typora::Markers> markers;
+                QVector<Typora::Format> outerStyles;
                 auto append = [&](const QString &s, int extra = 0,
                                   const QString &destination = {}) {
-                        const auto &href = destination.isEmpty() ? link : destination;
-                        // Do not hand an entire multi-megabyte paragraph to a single
-                        // QTextLayout. Split on a word boundary when possible; keep the
-                        // source contiguous when copying, and never split a formula.
-                        constexpr int limit = 4096;
-                        QStringView remaining(s);
-                        while (!remaining.isEmpty()) {
-                                int n = remaining.size();
-                                if (b.kind == Kind::Paragraph) {
-                                        if (b.text.size() >= limit) {
-                                                push(b, ctx);
-                                                b.continuation = true;
-                                        }
-                                        if (!(extra & Math) && n > limit) {
-                                                n = limit;
-                                                while (n > limit - 128 &&
-                                                       !remaining[n - 1].isSpace()) {
-                                                        --n;
-                                                }
-                                                if (n == limit - 128) {
-                                                        n = limit;
-                                                }
-                                                if (remaining[n - 1].isHighSurrogate()) {
-                                                        --n;
-                                                }
-                                        }
-                                }
-                                if (lineStarts.isEmpty() || lineStarts.last().first != ctx.line) {
-                                        lineStarts.emplaceBack(ctx.line, int(b.text.size()));
-                                }
-                                if (style || extra || !href.isEmpty()) {
-                                        b.spans.append(
-                                            { int(b.text.size()), n, style | extra, href });
-                                }
-                                if (b.text.isEmpty() && n == s.size()) {
-                                        b.text = s;
-                                } else {
-                                        b.text += remaining.first(n);
-                                }
-                                remaining = remaining.sliced(n);
-                                if (!remaining.isEmpty()) {
-                                        push(b, ctx);
-                                        b.continuation = true;
-                                }
-                        }
+                        appendText(b, ctx, s, style | extra,
+                                   destination.isEmpty() ? link : destination);
                 };
                 for (auto *node = cmark_node_first_child(parent); node;
                      node = cmark_node_next(node)) {
@@ -288,11 +359,16 @@ class Builder {
                                 }
                                 const auto change = markers->constFind(node);
                                 if (change != markers->cend()) {
-                                        if (*change) {
-                                                outerStyles.append(style);
-                                                style |= *change;
+                                        if (change->style || !change->href.isEmpty()) {
+                                                outerStyles.append({ style, link });
+                                                style |= change->style;
+                                                if (!change->href.isEmpty()) {
+                                                        link = tokens.restore(change->href);
+                                                }
                                         } else {
-                                                style = outerStyles.takeLast();
+                                                const auto outer = outerStyles.takeLast();
+                                                style = outer.style;
+                                                link = outer.href;
                                         }
                                         continue;
                                 }
@@ -323,6 +399,10 @@ class Builder {
                                 break;
                         }
                         case CMARK_NODE_TEXT:
+                                if (style & Mono) {
+                                        append(tokens.literal(cmark_node_get_literal(node)));
+                                        break;
+                                }
                                 tokens.expand(QString::fromUtf8(cmark_node_get_literal(node)),
                                               [&](const QString &s, bool math) {
                                                       if (math && s.startsWith("$$") &&
@@ -348,13 +428,29 @@ class Builder {
                                 append(tokens.literal(cmark_node_get_literal(node)), Mono);
                                 break;
                         case CMARK_NODE_HTML_INLINE: {
-                                const auto html = tokens.literal(cmark_node_get_literal(node));
-                                const auto tag = html.toLower();
-                                if (tag == "<br>" || tag == "<br/>" || tag == "<br />") {
-                                        append("\n");
-                                } else {
-                                        append(html, Mono);
+                                const char *raw = cmark_node_get_literal(node);
+                                const auto html = QString::fromUtf8(raw);
+                                if (html.startsWith(u"<!--")) {
+                                        break;
                                 }
+                                const auto tag = html.toLower();
+                                if (tag == u"<br>" || tag == u"<br/>" || tag == u"<br />") {
+                                        append("\n");
+                                        break;
+                                }
+                                if (tag.size() > 4 && tag.startsWith(u"<img") && tag[4].isSpace()) {
+                                        if (auto image = Html::image(raw)) {
+                                                restoreImage(*image, link);
+                                                if (b.kind == Kind::Paragraph) {
+                                                        flush(b, ctx);
+                                                        push(*image, ctx);
+                                                } else {
+                                                        append(image->text);
+                                                }
+                                                break;
+                                        }
+                                }
+                                append(tokens.restore(html), Mono);
                                 break;
                         }
                         case CMARK_NODE_IMAGE:
@@ -492,8 +588,12 @@ class Builder {
                                 }
                                 break;
                         }
-                        case CMARK_NODE_CODE_BLOCK:
-                        case CMARK_NODE_HTML_BLOCK: {
+                        case CMARK_NODE_HTML_BLOCK:
+                                if (htmlBlocks(node, ctx)) {
+                                        break;
+                                }
+                                [[fallthrough]];
+                        case CMARK_NODE_CODE_BLOCK: {
                                 b.kind = Kind::Code;
                                 b.text = tokens.literal(cmark_node_get_literal(node));
                                 if (b.text.endsWith('\n')) {

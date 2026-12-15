@@ -10,12 +10,14 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Svg Network)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CMARK REQUIRED IMPORTED_TARGET libcmark-gfm)
 find_library(CMARK_EXTENSIONS NAMES cmark-gfm-extensions REQUIRED)
+pkg_check_modules(GUMBO REQUIRED IMPORTED_TARGET gumbo)
 pkg_check_modules(TS REQUIRED IMPORTED_TARGET tree-sitter)
 pkg_check_modules(TS_C REQUIRED IMPORTED_TARGET tree-sitter-c)
 
 add_library(reader STATIC
     src/MarkdownDocument.cpp
     src/MarkdownParser.cpp
+    src/Html.cpp
     src/SourceIndex.cpp
     src/IpcServer.cpp
     src/IpcClient.cpp
@@ -32,7 +34,7 @@ add_library(reader STATIC
 )
 target_include_directories(reader PUBLIC src)
 target_link_libraries(reader PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg Qt6::Network
-    PRIVATE PkgConfig::CMARK ${CMARK_EXTENSIONS} PkgConfig::TS PkgConfig::TS_C)
+    PRIVATE PkgConfig::CMARK ${CMARK_EXTENSIONS} PkgConfig::GUMBO PkgConfig::TS PkgConfig::TS_C)
 target_compile_options(reader PRIVATE -Wall -Wextra -Wpedantic)
 
 # Qt's standard image plugins do not always include an AVIF decoder.

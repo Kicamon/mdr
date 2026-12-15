@@ -1,5 +1,5 @@
 #include "TyporaInline.h"
-#include "MarkdownDocument.h"
+#include "Html.h"
 
 #include <cmark-gfm-extension_api.h>
 #include <cctype>
@@ -112,15 +112,6 @@ Node *match(cmark_syntax_extension *, cmark_parser *, Node *, unsigned char ch,
         return nullptr;
 }
 
-int tagStyle(QStringView tag) {
-        static const QHash<QStringView, int> styles{ { u"u", Underline },   { u"mark", Highlight },
-                                                     { u"kbd", Keyboard },  { u"sup", Superscript },
-                                                     { u"sub", Subscript }, { u"b", Bold },
-                                                     { u"strong", Bold },   { u"i", Italic },
-                                                     { u"em", Italic },     { u"s", Strike },
-                                                     { u"del", Strike } };
-        return styles.value(tag);
-}
 } // namespace
 
 void Typora::FreeExtension::operator()(cmark_syntax_extension *extension) const {
@@ -141,16 +132,17 @@ Typora::Extension Typora::extension() {
         return ext;
 }
 
-QHash<cmark_node *, int> Typora::pairedStyles(Node *first) {
+Typora::Markers Typora::pairedStyles(Node *first) {
         struct Marker {
                 Node *node;
                 QString tag;
+                Format format;
         };
         QVector<Marker> stack;
-        QHash<Node *, int> changes;
+        Markers changes;
         for (auto *node = first; node; node = cmark_node_next(node)) {
                 const auto type = cmark_node_get_type(node);
-                int style;
+                Format format;
                 QString tag;
                 bool open, close;
                 if (type == CMARK_NODE_CUSTOM_INLINE) {
@@ -160,24 +152,35 @@ QHash<cmark_node *, int> Typora::pairedStyles(Node *first) {
                         }
                         open = *start;
                         close = *cmark_node_get_on_exit(node);
-                        style = Highlight;
+                        format.style = Highlight;
                 } else if (type == CMARK_NODE_HTML_INLINE) {
-                        const auto raw = QString::fromUtf8(cmark_node_get_literal(node)).toLower();
-                        close = raw.startsWith("</");
+                        const auto *literal = cmark_node_get_literal(node);
+                        const auto raw = QString::fromUtf8(literal);
+                        close = raw.startsWith(u"</");
                         open = !close;
-                        tag = raw.mid(close ? 2 : 1, raw.size() - (close ? 3 : 2));
-                        style = tagStyle(tag);
-                        if (!style) {
-                                continue;
+                        tag =
+                            raw.mid(close ? 2 : 1, raw.size() - (close ? 3 : 2)).trimmed().toLower();
+                        if (open && tag.size() > 1 && tag[0] == 'a' && tag[1].isSpace()) {
+                                format.href = Html::href(literal);
+                                if (format.href.isEmpty()) {
+                                        continue;
+                                }
+                                tag = QStringLiteral("a");
+                        } else if (!(close && tag == u"a")) {
+                                format.style = Html::style(tag);
+                                if (!format.style) {
+                                        continue;
+                                }
                         }
                 } else {
                         continue;
                 }
                 if (close && !stack.isEmpty() && stack.last().tag == tag) {
-                        changes.insert(stack.takeLast().node, style);
-                        changes.insert(node, 0);
+                        const auto start = stack.takeLast();
+                        changes.insert(start.node, start.format);
+                        changes.insert(node, {});
                 } else if (open) {
-                        stack.append({ node, tag });
+                        stack.append({ node, tag, format });
                 }
         }
         return changes;

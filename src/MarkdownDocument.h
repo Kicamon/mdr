@@ -8,7 +8,8 @@
 #include <compare>
 #include <deque>
 
-enum class Kind { Paragraph, Heading, Rule, Code, TableRow, Image, Formula };
+enum class Kind : quint8 { Paragraph, Heading, Rule, Code, TableRow, Image, Formula };
+enum class Alignment : quint8 { Default, Left, Center, Right };
 enum Style {
         Bold = 1,
         Italic = 2,
@@ -31,11 +32,14 @@ struct Span {
 // All offsets refer to the original UTF-16 text (including TeX), not glyphs.
 struct Block {
         Kind kind = Kind::Paragraph;
+        Alignment alignment = Alignment::Default;
+        bool continuation = false; // Virtual slice of the preceding paragraph
+        bool widthPercent = false;
         int level = 0; // Heading level, or zero-based table row
         int indent = 0, quote = 0;
         int sourceLine = 1, sourceColumn = 1;
         int codeLines = 1;
-        bool continuation = false; // Virtual slice of the preceding paragraph
+        int imageWidth = 0; // Zero uses the intrinsic width
         QString marker;
         QString text;
         QString target; // Code language or image source

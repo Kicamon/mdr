@@ -203,6 +203,168 @@ class ReaderTests : public QObject {
                 QCOMPARE(nested.blocks.front().spans.front().style, Highlight | Bold);
         }
 
+        void htmlInline() {
+                const QByteArray input = "前 <A HREF='Page.md#Title'><b>标题</b> **链接**</A> 后 "
+                                         "<code>x &lt; y</code> <ins>插入</ins><!--hidden-->\n\n"
+                                         "start <a href=\"#title\"><img src='a&amp;b.png' "
+                                         "alt='A &amp; B'></a> end\n\n"
+                                         "`<img src='code.png'>` <a href='x.md'>unclosed";
+                const auto model = MarkdownParser::parse(input);
+                const auto &b = model.blocks;
+                QCOMPARE(model.count(), 5);
+                QCOMPARE(b[0].text, "前 标题 链接 后 x < y 插入");
+                QCOMPARE(b[0].spans.first().link, "Page.md#Title");
+                QCOMPARE(b[0].spans.first().style, int(Bold));
+                QCOMPARE(b[0].spans[2].link, "Page.md#Title");
+                QCOMPARE(b[0].spans[3].style, int(Mono));
+                QCOMPARE(b[0].spans.last().style, int(Underline));
+                QCOMPARE(b[1].text, "start ");
+                QCOMPARE(b[2].kind, Kind::Image);
+                QCOMPARE(b[2].text, "A & B");
+                QCOMPARE(b[2].target, "a&b.png");
+                QCOMPARE(b[2].spans.first().link, "#title");
+                QCOMPARE(b[3].text, " end");
+                QCOMPARE(b[4].text, "<img src='code.png'> <a href='x.md'>unclosed");
+        }
+
+        void htmlBlocks() {
+                MarkdownDocument doc;
+                const QByteArray input = "# Before\n\n"
+                                         "<div align=center>\n"
+                                         "<h2 id='section'>HTML &amp; 中文</h2>\n"
+                                         "<p>First  <strong>bold <em>both</em></strong><br>second\n"
+                                         "line <a href='#section'>return</a> $x_n$</p>\n"
+                                         "<hr></div>\n\n"
+                                         "<blockquote><ol start='3'>"
+                                         "<li>one<ul><li>nested</li></ul></li>"
+                                         "<li>two</li></ol></blockquote>\n\n"
+                                         "<pre><code class='language-c'>int a = 3;\n"
+                                         "  a &lt; 4;\n"
+                                         "</code></pre>\n\n"
+                                         "## After";
+                doc.model = MarkdownParser::parse(input);
+                const auto &model = doc.model;
+                const auto &b = model.blocks;
+                QCOMPARE(model.count(), 9);
+                QCOMPARE(model.headings.size(), 3);
+                QCOMPARE(b[1].kind, Kind::Heading);
+                QCOMPARE(b[1].level, 2);
+                QCOMPARE(b[1].text, "HTML & 中文");
+                QCOMPARE(b[1].alignment, Alignment::Center);
+                QCOMPARE(model.anchors.value("section", -1), 1);
+                QCOMPARE(model.anchors.value(LinkHandler::slug(b[1].text), -1), 1);
+                QCOMPARE(b[2].text, "First bold both\nsecond line return $x_n$");
+                QCOMPARE(b[2].spans[1].style, Bold | Italic);
+                QCOMPARE(b[2].spans[2].link, "#section");
+                QCOMPARE(b[2].spans.last().style, int(Math));
+                QCOMPARE(b[3].kind, Kind::Rule);
+                QCOMPARE(b[4].marker, "3.");
+                QCOMPARE(b[4].quote, 1);
+                QCOMPARE(b[5].indent, 2);
+                QCOMPARE(b[6].marker, "4.");
+                QCOMPARE(b[7].kind, Kind::Code);
+                QCOMPARE(b[7].target, "c");
+                QCOMPARE(b[7].text, "int a = 3;\n  a < 4;");
+                QCOMPARE(b[8].text, "After");
+                QCOMPARE(model.sourceIndex.lookup(4).block, 1);
+                const int lineOffset = b[2].text.indexOf("line");
+                QCOMPARE(model.sourceIndex.lookup(6), (Position{ 2, lineOffset }));
+                QCOMPARE(model.sourceIndex.lookup(12), (Position{ 7, 11 }));
+                LayoutEngine engine;
+                engine.setViewportWidth(640, 0);
+                engine.setDocument(&doc);
+                QCOMPARE(engine.layout(1).runs[0]->layout.textOption().alignment(),
+                         Qt::AlignHCenter);
+                QCOMPARE(engine.layout(2).runs[0]->objects.size(), 1);
+        }
+
+        void htmlTable() {
+                MarkdownDocument doc;
+                const QByteArray input = "<table>\n"
+                                         "<thead><tr><th>Key</th><th>Value</th></tr></thead>\n"
+                                         "<tr><td> <b>A</b> </td><td align=right> $x$ </td></tr>\n"
+                                         "<tr><td></td><td>B</td></tr></table>";
+                doc.model = MarkdownParser::parse(input);
+                QCOMPARE(doc.model.count(), 3);
+                const auto &rows = doc.model.blocks;
+                QCOMPARE(rows[0].kind, Kind::TableRow);
+                QCOMPARE(rows[0].text, "Key\tValue");
+                QCOMPARE(rows[1].text, "A\t$x$");
+                QCOMPARE(rows[1].alignments, "lr");
+                QCOMPARE(rows[1].cells[1], 2);
+                QCOMPARE(rows[2].text, "\tB");
+                QCOMPARE(doc.model.sourceIndex.lookup(3).block, 1);
+                LayoutEngine engine;
+                engine.setViewportWidth(640, 0);
+                engine.setDocument(&doc);
+                const auto &row = engine.layout(1);
+                QCOMPARE(row.runs.size(), 2u);
+                QCOMPARE(row.runs[1]->objects.size(), 1);
+                QCOMPARE(row.runs[1]->layout.textOption().alignment(), Qt::AlignRight);
+                const QByteArray span = "<table><tr><td colspan='2'>merged</td></tr></table>";
+                const auto merged = MarkdownParser::parse(span);
+                QCOMPARE(merged.blocks.front().kind, Kind::Code);
+        }
+
+        void htmlImages() {
+                QTemporaryDir tmp;
+                const auto path = tmp.filePath("fig.png");
+                QImage pixels(300, 150, QImage::Format_RGB32);
+                pixels.fill(Qt::blue);
+                QVERIFY(pixels.save(path));
+                MarkdownDocument doc;
+                doc.path = tmp.filePath("test.md");
+                doc.offline = true;
+                const QByteArray input = "<p align=right><a href=\"next.md\"><img "
+                                         "src=\"https://example.org/a?x=1&amp;y=2\" "
+                                         "width=50%></a></p>\n\n"
+                                         "<img alt='local' width='120' src='fig.png'>";
+                doc.model = MarkdownParser::parse(input);
+                const auto &b = doc.model.blocks;
+                QCOMPARE(doc.model.count(), 2);
+                QCOMPARE(b[0].target, "https://example.org/a?x=1&y=2");
+                QCOMPARE(b[0].alignment, Alignment::Right);
+                QCOMPARE(b[1].text, "local");
+                LayoutEngine engine;
+                engine.setViewportWidth(640, 0);
+                engine.setDocument(&doc);
+                const auto &remote = engine.layout(0);
+                QVERIFY(remote.imagePath.isEmpty());
+                QCOMPARE(remote.box.width(), (640 - 2 * Design::Margin) / 2.);
+                QCOMPARE(remote.box.left(), remote.box.width());
+                const QPointF origin(engine.left(), engine.y(0));
+                QCOMPARE(engine.hitTest(origin + remote.box.center()).link, "next.md");
+                QCOMPARE(engine.layout(1).imagePath, path);
+                QSignalSpy ready(&engine.images, &ImageManager::ready);
+                engine.images.request(path);
+                QTRY_COMPARE(ready.count(), 1);
+                engine.invalidateImage(path);
+                QCOMPARE(engine.layout(1).box.size(), QSizeF(120, 60));
+        }
+
+        void htmlFallback() {
+                const QByteArray input = "<!-- comment -->\n\n"
+                                         "<div><script>fn()</script><img "
+                                         "src='unused.png'></div>\n\n"
+                                         "~~~html\n"
+                                         "<h1>Literal</h1>\n"
+                                         "~~~\n\n"
+                                         "<details><summary>Example</summary><p>Visible</p></"
+                                         "details>";
+                const auto model = MarkdownParser::parse(input);
+                const auto &b = model.blocks;
+                QCOMPARE(model.count(), 4);
+                QCOMPARE(b[0].kind, Kind::Code);
+                QCOMPARE(b[0].target, "html");
+                QVERIFY(b[0].text.startsWith("<div><script>"));
+                QCOMPARE(b[1].kind, Kind::Code);
+                QCOMPARE(b[1].text, "<h1>Literal</h1>");
+                QCOMPARE(b[2].text, "Example");
+                QCOMPARE(b[2].spans.first().style, int(Bold));
+                QCOMPARE(b[3].text, "Visible");
+                QVERIFY(model.headings.isEmpty());
+        }
+
         void contentsAndNotes() {
                 const auto doc = MarkdownParser::parse("# 章\n\n[TOC]\n\n$$\nx^2\n$$\n\n## "
                                                        "章\n\n文字[^a]，引用[^a]。\n\n[^a]: "

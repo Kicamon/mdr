@@ -2,6 +2,7 @@
 
 #include <cmark-gfm.h>
 #include <QHash>
+#include <QString>
 #include <memory>
 
 namespace Typora
@@ -13,6 +14,11 @@ struct FreeExtension {
 using Extension = std::unique_ptr<cmark_syntax_extension, FreeExtension>;
 Extension extension();
 
-// Only matched markers appear here: start -> style bit, end -> 0.
-QHash<cmark_node *, int> pairedStyles(cmark_node *first);
+struct Format {
+        int style = 0;
+        QString href;
+};
+// Only paired markers participate. An empty format restores the enclosing one.
+using Markers = QHash<cmark_node *, Format>;
+Markers pairedStyles(cmark_node *first);
 }

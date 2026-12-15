@@ -12,14 +12,14 @@ markread 是面向 Linux X11 的只读 Markdown 阅读器，可执行文件名�
 需要支持 C++20 的编译器、CMake 3.20+、pkg-config，以及以下开发库：
 
 - Qt 6.4+：Core、Gui、Widgets、Svg、Network。图形界面默认使用 XCB 平台插件；Qt Network 用于下载图片和本地 Unix 域套接字。
-- cmark-gfm 及其 extensions 库、Tree-sitter 和 C 语法库（`tree-sitter-c`）。
+- cmark-gfm 及其 extensions 库、Gumbo（`gumbo-parser`，解析内嵌 HTML）、Tree-sitter 和 C 语法库（`tree-sitter-c`）。
 - 可选：Qt Image Formats 提供 WebP 等格式支持；构建时如找到 libavif 1.0+，即使没有 Qt AVIF 插件也能解码 AVIF。本 README 顶部的图片可能返回 WebP 或 AVIF，建议安装这两个依赖。
 - 默认启用测试和基准程序，需要 Qt Test。只构建阅读器时，在 CMake 配置命令末尾加 `-DBUILD_TESTING=OFF`。
 
 在 Arch Linux 上安装依赖（以下构建命令使用 Ninja）：
 
 ```sh
-sudo pacman -S --needed gcc cmake ninja pkgconf qt6-base qt6-svg cmark-gfm tree-sitter tree-sitter-c
+sudo pacman -S --needed gcc cmake ninja pkgconf qt6-base qt6-svg cmark-gfm gumbo-parser tree-sitter tree-sitter-c
 # 可选：WebP、AVIF
 sudo pacman -S --needed qt6-imageformats libavif
 ```
@@ -129,7 +129,22 @@ cmake --build build --parallel 4
 - 单独一段写 `[toc]` 或 `[TOC]`，可在文内生成可点击目录，与侧栏独立。
 - 正文用 `[^id]` 引用脚注，另起一段写 `[^id]: 脚注内容`。悬停可预览，点击可跳转，点击脚注后的 ↩ 返回首次引用。
 - 上下标内的空格用反斜杠转义，如 `X~long\ text~`。若要显示原始标记可使用行内代码或反斜杠转义，如 `\==原样显示==`。
-- 仅解释无属性的行内格式标签，如 `<mark>`、`<sub>`、`<sup>`、`<u>`、`<kbd>`、`<br>`；不执行 HTML、脚本或样式。表情短码支持常用子集，未知名称保留原文。
+- 表情短码支持常用子集，未知名称保留原文。
+
+## 内嵌 HTML
+
+Markdown 中可以混用常见 HTML 标签。例如，下面的标题会进入目录，图片居中显示，点击图片可跳转到本地文档：
+
+```html
+<h2 id="preview">预览</h2>
+<p align="center">
+  <a href="guide.md"><img src="preview.png" alt="使用指南" width="60%"></a>
+</p>
+```
+
+- 行内格式：`strong/b`、`em/i`、`u/ins`、`del/s/strike`、`code/tt/samp`、`kbd`、`mark`、`sub/sup`、`br`。链接和图片沿用 Markdown 的路径及离线规则；图片的 `width` 可用像素数或百分比限制最大宽度。
+- 块级排版：`h1`–`h6`、`p`、`div`、`center`、`hr`、`blockquote`、`ul/ol/li`、`pre/code` 和等列数的简单表格。支持 `align="left|center|right"`；`details` 的内容始终展开，`summary` 加粗。
+- 按 CommonMark 规则划分 HTML 块，建议与相邻 Markdown 用空行分隔。代码围栏内的 HTML 保持原文。不会执行脚本、事件处理器或 CSS；不支持的块（例如合并单元格的表格）按源码显示。
 
 ## 实现与边界
 
